@@ -61,7 +61,6 @@ G = Graph(n, graph)
 dim_slider = exp.number_input("Dimension", min_value=2, max_value=G.n - 1, key="dim_slider")
 dim = st.session_state.get("dim_slider", 2)
 
-# (g_text, dim, dvc_menu) 튜플 하나로 모든 설정 변화를 감지
 current_settings = (g_text, dim, dvc_menu)
 settings_changed = st.session_state.get("settings") != current_settings or "O" not in st.session_state
 
@@ -163,10 +162,6 @@ st.write("\n")
 st.write("Maximum orthogonality error:", cntd)
 st.write("Maximum hyperparallel inner product:", discntd)
 
-# if st.button("Compute minimum eigenvalue (slow, O(N³))"):
-    # mineigv = O.evaluate_mineig()
-    # st.write("Minimum eigenvalue:", mineigv)
-
 if st.button("Verify"):
     result = verify(O.V.detach().cpu().to(torch.float64).clone().numpy(), O.adj_mask.cpu().numpy(), O.G.n, O.d)
     st.session_state["verify_result"] = result
@@ -175,15 +170,13 @@ if st.button("Verify"):
 if "verify_result" in st.session_state and st.session_state.get("verify_sk") == st.session_state["sk"]:
     st.write(st.session_state["verify_result"])
 
-# if st.button("Show Data", disabled=(O.G.n > 100)):
-#     st.session_state["show_data"] = not st.session_state.get("show_data", False)
 st.toggle("Show Data", disabled=(O.G.n > 100), value=(False if O.G.n > 100 else st.session_state.get("show_data", False)), key="show_data")
 
 if st.session_state.get("show_data") and O.G.n <= 100:
     alpha = 10  # 클수록 0 근처 더 강조
     fig = px.imshow(
         np.tanh(alpha * O.get_vjvt(O.V, O.J).cpu().detach().numpy()) / np.tanh(alpha),
-        color_continuous_scale="RdBu",  # 빨강-흰-파랑
+        color_continuous_scale="RdBu",
         zmin=-1,
         zmax=1
     )

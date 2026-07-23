@@ -19,7 +19,6 @@ class DeSitter(geoopt.manifolds.Manifold):
         return v - (inner / (n_sq_norm)) * n
 
     def projx(self, y):
-        # y: [..., n+1]
         y_spatial = y[..., 1:]
         y_time = y[..., :1]
 
@@ -31,12 +30,10 @@ class DeSitter(geoopt.manifolds.Manifold):
         return torch.cat([y_time, new_spatial], dim=-1)
 
     def _check_point_on_manifold(self, x, atol=1e-5, rtol=1e-5):
-        # x1^2 + ... - xn+1^2 - 1 = 0 인지 체크
         res = (x[..., 1:]**2).sum(-1) - x[..., 0]**2 - 1.0
         return torch.allclose(res, torch.zeros_like(res), atol=atol, rtol=rtol), None
 
     def _check_vector_on_tangent(self, x, v, atol=1e-5, rtol=1e-5):
-        # n = (x1, ..., -xn+1) 와 v의 내적이 0인지 체크
         n0 = -x[..., 0:1]
         nrest = x[..., 1:]
         n = torch.cat([n0, nrest], dim=-1)
@@ -96,10 +93,9 @@ class Optimize:
 
         for i in G.graph:
             neighbors = G.graph[i]
-            if neighbors:  # 이웃이 있는 경우만
+            if neighbors:
                 G_adj_matrix[i, list(neighbors)] = 1.0
 
-        # adj / not_adj 를 bool 텐서로
         self.adj_mask = (G_adj_matrix == 1.0).to(self.device)
         diag_mask = torch.eye(G.n, dtype=torch.bool)
         self.not_adj_mask = ((G_adj_matrix == 0.0) & ~diag_mask).to(self.device)
@@ -123,7 +119,6 @@ class Optimize:
         VJVt = (self.V * self.J) @ self.V.T
 
         loss_link = k1 * torch.sum(torch.sqrt(VJVt[self.adj_mask] ** 2 + 1e-6))
-        # loss_link = k1 * torch.sum(VJVt[self.adj_mask] ** 2)
 
         sp_all = torch.nn.functional.softplus(k3 * (VJVt + 1.0))
         total = sp_all.sum()
@@ -143,7 +138,6 @@ class Optimize:
         return max_abs_conn, max_unlinked
 
     def evaluate_mineig(self):
-        # O(N^3) — 버튼 눌렀을 때만 호출
         with torch.no_grad():
             VJVt = self.get_vjvt(self.V, self.J)
             return torch.linalg.eigvalsh(VJVt)[0].item()
@@ -159,7 +153,7 @@ class Optimize:
                 )
             )
 
-        report_every = max(1, num_epochs // 100)   # 약 1%마다만 UI 갱신
+        report_every = max(1, num_epochs // 100)
 
         for epoch in range(num_epochs):
             optimizer.zero_grad()
@@ -172,57 +166,6 @@ class Optimize:
 
         opt_state = optimizer.state_dict()
         return move_opt_state_to_device(opt_state, "cpu")
-    """
-    def refine(self, num_epochs, dtype, on_progress=None):
-        with torch.no_grad():
-            V1 = self.V.to(self.device, dtype)
-            J1 = self.J.to(self.device, dtype)
-
-            A = self.get_vjvt(V1, J1)
-            Z = A.clone()
-            U = torch.zeros_like(A)
-
-            N = A.shape[0]
-            d = self.d
-
-            keep_idx = torch.cat([
-                torch.zeros(1, dtype=torch.long, device=self.device),
-                torch.arange(N - d, N, device=self.device),
-            ])
-            alpha = 1.6
-
-            report_every = max(1, num_epochs // 100)
-
-            for epoch in range(num_epochs):
-                target_A = Z - U
-                L, P = torch.linalg.eigh(target_A)        # O(N^3) — 지배적 비용
-
-                # 저랭크 재구성: N×N diag 행렬을 만들지 않고 선택된 고유벡터만 사용
-                # 기존 P @ diag(L_new) @ P.T (O(N^3)) -> O(N^2 (d+1))
-                P_sel = P[:, keep_idx]                    # N x (d+1)
-                L_sel = L[keep_idx]                       # (d+1,)
-                A_new = (P_sel * L_sel) @ P_sel.T         # O(N^2 (d+1))
-
-                A_relaxed = alpha * A_new + (1 - alpha) * Z
-
-                Z = A_relaxed + U
-                Z[self.adj_mask] = 0.0   # 인접 쌍 목표: 내적 0
-                Z.fill_diagonal_(1.0)    # 대각 목표: 1
-
-                U = U + A_relaxed - Z
-                A = A_new
-
-                if on_progress is not None and epoch % report_every == 0:
-                    on_progress(epoch, num_epochs)
-
-            # 최종 분해 → V 복원 (원본과 동일한 규약)
-            L, P = torch.linalg.eigh(A)
-            v_time = P[:, 0:1] * torch.sqrt(torch.abs(L[0]))
-            v_space = P[:, -d:] * torch.sqrt(torch.abs(L[-d:]))
-            new_V = torch.cat([v_time, v_space], dim=-1)
-
-        self.V = geoopt.ManifoldParameter(new_V, manifold=manifold)       
-    """
 
     def refine(self, num_epochs, dtype=torch.float64, alpha=1.0, on_progress=None):
         """
@@ -327,10 +270,8 @@ class Optimize:
                     M[nonedge_mask] = torch.clamp(M[nonedge_mask], max=-1.0)
                 return sym(M)
 
-            # Consensus variable.
             Z = A0.clone()
 
-            # Scaled dual variables.
             U_sig = torch.zeros_like(Z)
             U_edge = torch.zeros_like(Z)
             U_ineq = torch.zeros_like(Z)
@@ -396,7 +337,6 @@ class Optimize:
             # Numerical safety: put rows back on de Sitter.
             new_V = manifold.projx(new_V)
 
-            # Diagnostics before overwriting self.V.
             A_check = self.get_vjvt(new_V, J1)
             A_check = sym(A_check)
 

@@ -111,18 +111,17 @@ def verify(V_np, adj_mask, n, d, prec=256):
             for j in range(i + 1, n):
                 if not adj_mask[i, j]:
                     val = lorentz_inner_ball(i, j)
-                    # upper bound가 -1보다 작아야 함
                     if not (val < arb(-1)):
                         return {"result": "Inconclusive",
                                 "message": "Further refinement may be required."}
         return {
             "result": "Verified",
-            "rho": float(rho.upper()),       # ρ 값
-            "r1": r1_float,         # ball 반지름
-            "eta": float(eta_B.upper()),     # residual
-            "beta": float(beta.upper()),     # ||c'_B⁻¹||
-            "K": 2 * (d + 1),              # Lipschitz constant
-            "prec": prec,                  # 사용한 정밀도 (비트)
+            "rho": float(rho.upper()),
+            "r1": r1_float,
+            "eta": float(eta_B.upper()),
+            "beta": float(beta.upper()),
+            "K": 2 * (d + 1),
+            "prec": prec,
         }
     else:
         return {"result": "Inconclusive",
