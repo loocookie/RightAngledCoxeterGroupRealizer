@@ -52,9 +52,9 @@ For this tool to be meaningful, the graph should be **flag-no-square** — i.e.,
 
 | Setting | Description |
 |---|---|
-| **Device** | CPU or CUDA (GPU). CUDA strongly recommended for large graphs. |
+| **Device** | CPU or CUDA (GPU). CUDA strongly recommended for large graphs(n > 150). |
 | **Graph** | Adjacency list of the graph $L$. |
-| **Dimension** | Embedding dimension $n$. The vectors live in $\mathbb{R}^{n+1}$. Must be at least 2 and at most $\|V(L)\| - 1$. |
+| **Dimension** | Embedding dimension $d$. The vectors live in $\mathbb{R}^{d+1}$. Must be at least 2 and at most $\|V(L)\| - 1$. |
 
 ## Workflow
 
@@ -98,7 +98,7 @@ Fit (many iterations)
   → if Failed: Refine again → Verify again (repeat until Verified)
 ```
 
-If the embedding gets stuck, try **Random seed** to restart from a different initialization, or increase the dimension.
+If the embedding gets stuck, try **Random seed** to restart from a different initialization.
 
 ### 4. Show Data
 
