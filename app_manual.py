@@ -1,11 +1,10 @@
 import streamlit as st
 import torch
 import numpy as np
-import io
-import random
 import plotly.express as px
-from core import manifold, Graph, Optimize
+from core import Graph, Optimize, random_start
 from verify import verify
+from export import build_archive, sanitize_name
 
 
 def text_to_graph(text):
@@ -24,18 +23,19 @@ def text_to_graph(text):
 @st.cache_data(max_entries=8)
 def load_and_rename_graph(text):
     G = text_to_graph(text)
-    G, _ = G.rename()
-    return G.n, G.graph
+    G, name = G.rename()
+    vertices = [v for v, i in sorted(name.items(), key=lambda kv: kv[1])]
+    return G.n, G.graph, vertices
+
+
+@st.cache_data(max_entries=4, show_spinner=False)
+def cached_archive(key, _payload):
+    return build_archive(**_payload)
 
 
 def get_rnd_V(G, d, device, seed=None):
-    if seed is None:
-        seed = random.randint(0, 2**32 - 1)
-    torch.manual_seed(seed)
-    torch.cuda.manual_seed(seed)
-    V = torch.randn(G.n, d + 1, device=device) * 2
-    V[:, 0] = torch.randn(G.n, device=device) * 0.1
-    return manifold.projx(V), seed
+    V, seed = random_start(G.n, d, seed)
+    return V.to(device), seed
 
 
 st.title("Right Angled Coxeter Group Realizer")
@@ -55,8 +55,9 @@ exp = st.expander("Settings", expanded=True)
 dvc_menu = exp.selectbox("Device", dvcs, key="dvc_select")
 g_text = exp.text_area("Graph", value="1: 2\n2: 1, 3\n3: 2, 4\n4: 3", key="g_text")
 
-n, graph = load_and_rename_graph(g_text)
+n, graph, vertices = load_and_rename_graph(g_text)
 G = Graph(n, graph)
+num_edges = sum(len(neighbors) for neighbors in graph.values()) // 2
 
 dim_slider = exp.number_input("Dimension", min_value=2, max_value=G.n - 1, key="dim_slider")
 dim = st.session_state.get("dim_slider", 2)
@@ -123,7 +124,7 @@ if fitbtn:
     def on_fit_progress(current, total):
         bar.progress(current / total, text=f"Fitting... {current}/{total}")
 
-    opt_state = O.learn(
+    opt_state = O.ro(
         st.session_state["iter_input"],
         opt_state=st.session_state.get("opt_state"),
         on_progress=on_fit_progress,
@@ -143,7 +144,7 @@ if rfnbtn:
         bar.progress(current / total, text=f"Refining... {current}/{total}")
 
     dtype = torch.float64 if f64 else torch.float32
-    O.refine(
+    O.admm(
         st.session_state["iter2_input"],
         dtype=dtype,
         on_progress=on_refine_progress,
@@ -162,12 +163,21 @@ st.write("\n")
 st.write("Maximum orthogonality error:", cntd)
 st.write("Maximum hyperparallel inner product:", discntd)
 
-if st.button("Verify"):
-    result = verify(O.V.detach().cpu().to(torch.float64).clone().numpy(), O.adj_mask.cpu().numpy(), O.G.n, O.d)
-    st.session_state["verify_result"] = result
-    st.session_state["verify_sk"] = st.session_state["sk"]
+col_v, col_prec, _ = st.columns((2, 3, 10), vertical_alignment="bottom")
+prec = col_prec.number_input("Precision (bits)", min_value=64, value=256, step=64, key="prec")
 
-if "verify_result" in st.session_state and st.session_state.get("verify_sk") == st.session_state["sk"]:
+if col_v.button("Verify"):
+    result = verify(
+        O.V.detach().cpu().to(torch.float64).clone().numpy(),
+        O.adj_mask.cpu().numpy(),
+        O.G.n,
+        O.d,
+        prec=int(prec),
+    )
+    st.session_state["verify_result"] = result
+    st.session_state["verify_key"] = (st.session_state["sk"], int(prec))
+
+if "verify_result" in st.session_state and st.session_state.get("verify_key") == (st.session_state["sk"], int(prec)):
     st.write(st.session_state["verify_result"])
 
 st.toggle("Show Data", disabled=(O.G.n > 100), value=(False if O.G.n > 100 else st.session_state.get("show_data", False)), key="show_data")
@@ -175,7 +185,7 @@ st.toggle("Show Data", disabled=(O.G.n > 100), value=(False if O.G.n > 100 else 
 if st.session_state.get("show_data") and O.G.n <= 100:
     alpha = 10  # 클수록 0 근처 더 강조
     fig = px.imshow(
-        np.tanh(alpha * O.get_vjvt(O.V, O.J).cpu().detach().numpy()) / np.tanh(alpha),
+        np.tanh(alpha * O.get_gram(O.V, O.L_diag).cpu().detach().numpy()) / np.tanh(alpha),
         color_continuous_scale="RdBu",
         zmin=-1,
         zmax=1
@@ -196,48 +206,57 @@ if st.session_state.get("show_data") and O.G.n <= 100:
 
     if f64:
         VV = O.V.detach().to(dvc_menu, dtype=torch.float64)
-        JJ = O.J.detach().to(dvc_menu, dtype=torch.float64)
+        LL = O.L_diag.detach().to(dvc_menu, dtype=torch.float64)
     else:
         VV = O.V.detach().to(dvc_menu, dtype=torch.float32)
-        JJ = O.J.detach().to(dvc_menu, dtype=torch.float32)
+        LL = O.L_diag.detach().to(dvc_menu, dtype=torch.float32)
 
-    A_tensor = O.get_vjvt(VV, JJ)
+    Q_tensor = O.get_gram(VV, LL)
 
     V_numpy = VV.cpu().numpy()
-    A_numpy = A_tensor.cpu().numpy()
+    Q_numpy = Q_tensor.cpu().numpy()
 
     with np.printoptions(threshold=np.inf, linewidth=1000000, precision=15, suppress=True):
         V_str = str(V_numpy)
-        A_str = str(A_numpy)
+        Q_str = str(Q_numpy)
 
     st.text_area("V", value=V_str)
-    st.text_area("A", value=A_str)
+    st.text_area("Q", value=Q_str)
 
-st.subheader("Data Download (.npy format)")
+st.subheader("Download")
 
-if st.button("Prepare download"):
+verify_result = st.session_state.get("verify_result")
+verify_fresh = st.session_state.get("verify_key") == (st.session_state["sk"], int(prec))
+
+if verify_fresh and verify_result is not None and verify_result["result"] == "Verified":
+    export_name = st.text_input("Name", value="graph", key="export_name")
+    safe_name = sanitize_name(export_name)
+
     with torch.no_grad():
-        V_npy = O.V.detach().cpu().numpy()
-        A_npy = O.get_vjvt(O.V.detach(), O.J).cpu().numpy()
-    v_buf = io.BytesIO()
-    np.save(v_buf, V_npy)
-    v_buf.seek(0)
-    a_buf = io.BytesIO()
-    np.save(a_buf, A_npy)
-    a_buf.seek(0)
-    st.session_state["v_bytes"] = v_buf.getvalue()
-    st.session_state["a_bytes"] = a_buf.getvalue()
+        V_npy = O.V.detach().cpu().to(torch.float64).numpy()
+        Q_npy = O.get_gram(O.V.detach().to(torch.float64), O.L_diag.to(torch.float64)).cpu().numpy()
 
-if "v_bytes" in st.session_state:
-    st.download_button(
-        "Download V Matrix (.npy)",
-        data=st.session_state["v_bytes"],
-        file_name="V_matrix.npy",
-        mime="application/octet-stream",
+    fname, data = cached_archive(
+        key=(safe_name, dim, st.session_state["sk"], int(prec)),
+        _payload={
+            "name": safe_name,
+            "graph_text": g_text,
+            "vertices": vertices,
+            "d": dim,
+            "num_edges": num_edges,
+            "V_np": V_npy,
+            "Q_np": Q_npy,
+            "verification": verify_result,
+            "search": {"mode": "manual", "seed": st.session_state.get("last_seed")},
+            "device": dvc_menu,
+        },
     )
+
     st.download_button(
-        "Download A Matrix (.npy)",
-        data=st.session_state["a_bytes"],
-        file_name="A_matrix.npy",
-        mime="application/octet-stream",
+        f"Download {fname}",
+        data=data,
+        file_name=fname,
+        mime="application/zip",
     )
+else:
+    st.write("Available once the current embedding is **Verified**.")

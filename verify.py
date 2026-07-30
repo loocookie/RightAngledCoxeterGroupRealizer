@@ -8,8 +8,8 @@ import math
 def verify(V_np, adj_mask, n, d, prec=256):
     ctx.prec = prec
 
-    J = [arb(-1)] + [arb(1) for i in range(d)]
-    J_np = np.array([-1] + [1] * d)
+    L_diag = [arb(1) for _ in range(d)] + [arb(-1)]
+    L_diag_np = np.array([1] * d + [-1])
 
     edges = []
     for i in range(n - 1):
@@ -28,34 +28,34 @@ def verify(V_np, adj_mask, n, d, prec=256):
     V = arb_mat([[arb(float(V_np[i, j])) for j in range(d + 1)] for i in range(n)])
 
     def lorentz_inner(i, j):
-        s = -V[i, 0] * V[j, 0]
-        for k in range(1, d + 1):
-            s = s + V[i, k] * V[j, k]
+        s = arb(0)
+        for k in range(d + 1):
+            s = s + L_diag[k] * V[i, k] * V[j, k]
         return s
     
     F = arb_mat(p, 1)
     row = 0
-    for i, j in edges:
-        F[row, 0] = lorentz_inner(i, j)
-        row += 1
     for i in range(n):
         F[row, 0] = lorentz_inner(i, i) - 1
+        row += 1
+    for i, j in edges:
+        F[row, 0] = lorentz_inner(i, j)
         row += 1
 
     DF = arb_mat(p, q)
     DF_np = np.zeros((p, q))
     row = 0
-    for i, j in edges:
-        for l in range(d + 1):
-            DF[row, i * (d + 1) + l] = J[l] * V[j, l]
-            DF[row, j * (d + 1) + l] = J[l] * V[i, l]
-            DF_np[row, i * (d + 1) + l] = J_np[l] * V_np[j, l]
-            DF_np[row, j * (d + 1) + l] = J_np[l] * V_np[i, l]
-        row += 1
     for i in range(n):
         for l in range(d + 1):
-            DF[row, i * (d + 1) + l] = arb(2) * J[l] * V[i, l]
-            DF_np[row, i * (d + 1) + l] = 2 * J_np[l] * V_np[i, l]
+            DF[row, i * (d + 1) + l] = arb(2) * L_diag[l] * V[i, l]
+            DF_np[row, i * (d + 1) + l] = 2 * L_diag_np[l] * V_np[i, l]
+        row += 1
+    for i, j in edges:
+        for l in range(d + 1):
+            DF[row, i * (d + 1) + l] = L_diag[l] * V[j, l]
+            DF[row, j * (d + 1) + l] = L_diag[l] * V[i, l]
+            DF_np[row, i * (d + 1) + l] = L_diag_np[l] * V_np[j, l]
+            DF_np[row, j * (d + 1) + l] = L_diag_np[l] * V_np[i, l]
         row += 1
 
     Q, R, perm = qr(DF_np, pivoting=True)
@@ -81,10 +81,10 @@ def verify(V_np, adj_mask, n, d, prec=256):
 
     K = arb(2 * (d + 1))
                 
-    rho = K * eta_B * beta
+    discr = arb(1) - arb(2) * K * eta_B * beta
 
-    if rho.upper() <= arb("0.5"):
-        r1 = (1 - (1 - 2 * rho).sqrt()) / (K * beta)
+    if discr.lower() >= arb("0"):
+        r1 = (1 - discr.sqrt()) / (K * beta)
         r1_float = math.nextafter(float(r1.upper()), math.inf)
 
         B_set = set(int(b) for b in B)
@@ -102,9 +102,9 @@ def verify(V_np, adj_mask, n, d, prec=256):
         
         
         def lorentz_inner_ball(i, j):
-            s = -V_ball[i, 0] * V_ball[j, 0]
-            for k in range(1, d + 1):
-                s = s + V_ball[i, k] * V_ball[j, k]
+            s = arb(0)
+            for k in range(d + 1):
+                s = s + L_diag[k] * V_ball[i, k] * V_ball[j, k]
             return s
         
         for i in range(n):
@@ -116,7 +116,7 @@ def verify(V_np, adj_mask, n, d, prec=256):
                                 "message": "Further refinement may be required."}
         return {
             "result": "Verified",
-            "rho": float(rho.upper()),
+            "D": float(discr.lower()),
             "r1": r1_float,
             "eta": float(eta_B.upper()),
             "beta": float(beta.upper()),

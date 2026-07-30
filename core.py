@@ -9,9 +9,7 @@ class DeSitter(geoopt.manifolds.Manifold):
         super().__init__()
 
     def proju(self, x, v):
-        n0 = -x[..., 0:1]
-        n_rest = x[..., 1:]
-        n = torch.cat([n0, n_rest], dim=-1)
+        n = torch.cat([x[..., :-1], -x[..., -1:]], dim=-1)
 
         inner = (v * n).sum(dim=-1, keepdim=True)
         n_sq_norm = (n * n).sum(dim=-1, keepdim=True)
@@ -19,24 +17,24 @@ class DeSitter(geoopt.manifolds.Manifold):
         return v - (inner / (n_sq_norm)) * n
 
     def projx(self, y):
-        y_spatial = y[..., 1:]
-        y_time = y[..., :1]
+        y_spatial = y[..., :-1]
+        y_time = y[..., -1:]
 
         spatial_sq_norm = (y_spatial**2).sum(dim=-1, keepdim=True)
 
         alpha = torch.sqrt((1 + y_time**2) / (spatial_sq_norm))
 
         new_spatial = y_spatial * alpha
-        return torch.cat([y_time, new_spatial], dim=-1)
+        return torch.cat([new_spatial, y_time], dim=-1)
 
     def _check_point_on_manifold(self, x, atol=1e-5, rtol=1e-5):
-        res = (x[..., 1:]**2).sum(-1) - x[..., 0]**2 - 1.0
+        res = (x[..., :-1]**2).sum(-1) - x[..., -1]**2 - 1.0
         return torch.allclose(res, torch.zeros_like(res), atol=atol, rtol=rtol), None
 
     def _check_vector_on_tangent(self, x, v, atol=1e-5, rtol=1e-5):
-        n0 = -x[..., 0:1]
-        nrest = x[..., 1:]
-        n = torch.cat([n0, nrest], dim=-1)
+        n0 = -x[..., -1:]
+        nrest = x[..., :-1]
+        n = torch.cat([nrest, n0], dim=-1)
         inner = (v * n).sum(-1)
         return torch.allclose(inner, torch.zeros_like(inner), atol=atol, rtol=rtol), None
 
@@ -65,7 +63,7 @@ class Graph:
     def __init__(self, n: int, graph: dict):
         self.n = n
         self.graph = graph
-    
+
     def rename(self):
         name = dict()
         i = 0
@@ -73,6 +71,27 @@ class Graph:
             name[key] = i
             i += 1
         return Graph(self.n, {name[key]: set([name[value] for value in self.graph[key]]) for key in self.graph}), name
+
+
+def random_start(n, d, seed=None):
+    """
+    Draw a random point of M^n from `seed`, as a float32 tensor of shape
+    (n, d + 1) whose rows are the normal vectors.
+
+    Always generated on the CPU with a private torch.Generator, so the same
+    seed gives the same starting point regardless of the device the
+    optimization then runs on, and without touching the global RNG.
+    """
+
+    g = torch.Generator()
+    if seed is None:
+        seed = int(torch.randint(0, 2**32 - 1, (1,)).item())
+    g.manual_seed(int(seed))
+
+    V = torch.randn(n, d + 1, generator=g) * 2
+    V[:, -1] = torch.randn(n, generator=g) * 0.1
+
+    return manifold.projx(V), int(seed)
 
 
 def move_opt_state_to_device(opt_state, device):
@@ -84,6 +103,13 @@ def move_opt_state_to_device(opt_state, device):
 
 
 class Optimize:
+    """
+    Numerical search for a d-dimensional normal matrix of G.
+
+    The matrix V holds the normal vectors as *rows*, i.e. V = nu^T,
+    so the Gram matrix is Q = V L_diag V^T = nu^T L_d nu.
+    """
+
     def __init__(self, G, d, V, device):
         assert len(V[0]) == d + 1
         self.G = G
@@ -96,53 +122,58 @@ class Optimize:
             if neighbors:
                 G_adj_matrix[i, list(neighbors)] = 1.0
 
-        self.adj_mask = (G_adj_matrix == 1.0).to(self.device)
+        # Symmetrize, in case the input graph was not given symmetrically.
+        adj = G_adj_matrix == 1.0
+        adj = adj | adj.T
         diag_mask = torch.eye(G.n, dtype=torch.bool)
-        self.not_adj_mask = ((G_adj_matrix == 0.0) & ~diag_mask).to(self.device)
+        adj = adj & ~diag_mask
+
+        self.adj_mask = adj.to(self.device)
+        self.not_adj_mask = (~adj & ~diag_mask).to(self.device)
 
         self.d = d
         self.r = self.d + 1
 
-        self.J = torch.ones(self.r, device=self.device)
-        self.J[0] = -1.0
+        # Diagonal of L_d = diag(1, ..., 1, -1).
+        self.L_diag = torch.ones(self.r, device=self.device)
+        self.L_diag[-1] = -1.0
 
         self.V = geoopt.ManifoldParameter(V.to(device).clone(), manifold=manifold)
 
-    def get_vjvt(self, V, J):
-        A = (V * J) @ V.T
-        A = (A + A.T) / 2
-        return A
+    def get_gram(self, V, L_diag):
+        Q = (V * L_diag) @ V.T
+        Q = (Q + Q.T) / 2
+        return Q
 
     def loss_ftn(self):
-        k1, k2, k3 = 70.0, 4.0, 50.0
+        k1, k2, k3, eps = 70.0, 20.0, 100.0, 1e-6
 
-        VJVt = (self.V * self.J) @ self.V.T
+        Q = (self.V * self.L_diag) @ self.V.T
 
-        loss_link = k1 * torch.sum(torch.sqrt(VJVt[self.adj_mask] ** 2 + 1e-6))
+        loss_link = k1 * torch.mean(torch.sqrt(Q[self.adj_mask] ** 2 + eps))
 
-        sp_all = torch.nn.functional.softplus(k3 * (VJVt + 1.0))
-        total = sp_all.sum()
-        adj_corr = sp_all[self.adj_mask].sum()
-        diag_corr = torch.diagonal(sp_all).sum()
-        loss_unlinked = k2 * (total - adj_corr - diag_corr)
+        sp_all = torch.nn.functional.softplus(k3 * (Q + 1.0))
+        loss_unlinked = k2 * sp_all[self.not_adj_mask].mean()
 
-        return (loss_link + loss_unlinked) / self.G.n
+        return loss_link + loss_unlinked
 
     def evaluate(self):
         with torch.no_grad():
-            VJVt = self.get_vjvt(self.V, self.J)
-            connected_vals = VJVt[self.adj_mask]
+            Q = self.get_gram(self.V, self.L_diag)
+            connected_vals = Q[self.adj_mask]
             max_abs_conn = connected_vals.abs().max().item() if connected_vals.numel() > 0 else 0.0
-            unlinked_vals = VJVt[self.not_adj_mask]
+            unlinked_vals = Q[self.not_adj_mask]
             max_unlinked = unlinked_vals.max().item() if unlinked_vals.numel() > 0 else 0.0
         return max_abs_conn, max_unlinked
 
     def evaluate_mineig(self):
         with torch.no_grad():
-            VJVt = self.get_vjvt(self.V, self.J)
-            return torch.linalg.eigvalsh(VJVt)[0].item()
+            Q = self.get_gram(self.V, self.L_diag)
+            return torch.linalg.eigvalsh(Q)[0].item()
 
-    def learn(self, num_epochs, opt_state=None, on_progress=None):
+    def ro(self, num_epochs, opt_state=None, on_progress=None):
+        """Riemannian optimization stage."""
+
         optimizer = geoopt.optim.RiemannianAdam([self.V], lr=1e-2)
 
         if opt_state is not None:
@@ -167,42 +198,20 @@ class Optimize:
         opt_state = optimizer.state_dict()
         return move_opt_state_to_device(opt_state, "cpu")
 
-    def refine(self, num_epochs, dtype=torch.float64, alpha=1.0, on_progress=None):
-        """
-        Consensus-ADMM style refinement for Gram matrix A = V J V^T.
-
-        Constraints:
-            C_sig:
-                A has Lorentzian-type low-rank signature:
-                one negative direction and d positive directions.
-
-            C_edge:
-                A_ii = 1
-                A_ij = 0 for edges.
-
-            C_ineq:
-                A_ij <= -1 for non-edges.
-
-        alpha:
-            Over-relaxation parameter.
-            Use alpha=1.0 for the safest behavior.
-            alpha in (1, 2), e.g. 1.5 or 1.6, can be faster but less stable.
-        """
+    def admm(self, num_epochs, dtype=torch.float64, on_progress=None):
+        """ADMM refinement stage, run on the Gram matrix Q."""
 
         if num_epochs <= 0:
             return None
 
-        if not (0.0 < alpha < 2.0):
-            raise ValueError("alpha must be in (0, 2). Use alpha=1.0 if unsure.")
-
         with torch.no_grad():
             V1 = self.V.detach().to(self.device, dtype)
-            J1 = self.J.to(self.device, dtype)
+            L_diag1 = self.L_diag.to(self.device, dtype)
 
-            A0 = self.get_vjvt(V1, J1)
-            A0 = 0.5 * (A0 + A0.T)
+            Q0 = self.get_gram(V1, L_diag1)
+            Q0 = 0.5 * (Q0 + Q0.T)
 
-            N = A0.shape[0]
+            N = Q0.shape[0]
             d = self.d
 
             if d >= N:
@@ -247,67 +256,31 @@ class Optimize:
 
                 return sym(out)
 
-            def project_edge_diag(M):
+            def project_element(M):
                 """
                 Projection onto:
-                    A_ii = 1
-                    A_ij = 0 for edges.
+                    Q_ii = 1,
+                    Q_ij = 0 for edges,
+                    Q_ij < -1 for nonedges
                 """
                 M = sym(M).clone()
                 M[edge_mask] = 0.0
                 M.fill_diagonal_(1.0)
-                return sym(M)
-
-            def project_nonedge_ineq(M):
-                """
-                Projection onto:
-                    A_ij <= -1 for non-edges.
-
-                Entrywise projection is just clipping from above by -1.
-                """
-                M = sym(M).clone()
                 if nonedge_mask.any():
                     M[nonedge_mask] = torch.clamp(M[nonedge_mask], max=-1.0)
                 return sym(M)
 
-            Z = A0.clone()
-
-            U_sig = torch.zeros_like(Z)
-            U_edge = torch.zeros_like(Z)
-            U_ineq = torch.zeros_like(Z)
+            X_elt = Q0.clone()
+            Z_sig = Q0.clone()
+            U = torch.zeros_like(Q0)
 
             report_every = max(1, num_epochs // 100)
 
             for epoch in range(num_epochs):
                 # x_i-updates: each is a projection/prox step.
-                A_sig = project_signature(Z - U_sig)
-                A_edge = project_edge_diag(Z - U_edge)
-                A_ineq = project_nonedge_ineq(Z - U_ineq)
-
-                # Optional over-relaxation.
-                if alpha != 1.0:
-                    A_sig_hat = alpha * A_sig + (1.0 - alpha) * Z
-                    A_edge_hat = alpha * A_edge + (1.0 - alpha) * Z
-                    A_ineq_hat = alpha * A_ineq + (1.0 - alpha) * Z
-                else:
-                    A_sig_hat = A_sig
-                    A_edge_hat = A_edge
-                    A_ineq_hat = A_ineq
-
-                # z-update: global consensus average.
-                Z_next = (
-                    A_sig_hat + U_sig
-                    + A_edge_hat + U_edge
-                    + A_ineq_hat + U_ineq
-                ) / 3.0
-                Z_next = sym(Z_next)
-
-                # Dual updates.
-                U_sig = U_sig + A_sig_hat - Z_next
-                U_edge = U_edge + A_edge_hat - Z_next
-                U_ineq = U_ineq + A_ineq_hat - Z_next
-
-                Z = Z_next
+                X_elt = project_element(Z_sig - U)
+                Z_sig  = project_signature(X_elt + U)
+                U += X_elt - Z_sig
 
                 if on_progress is not None and (
                     (epoch + 1) % report_every == 0 or epoch + 1 == num_epochs
@@ -316,11 +289,11 @@ class Optimize:
 
             # Final factorable Gram matrix.
             # We use the signature projection so that V reconstruction is valid.
-            A_final = project_signature(Z)
+            Q_final = project_signature(Z_sig)
 
             # Final spectral factorization:
-            # A_final = -t t^T + X X^T.
-            L, P = torch.linalg.eigh(A_final)
+            # Q_final = -t t^T + X X^T.
+            L, P = torch.linalg.eigh(Q_final)
 
             time_scale = torch.sqrt(torch.clamp(-L[0], min=0.0))
             v_time = P[:, 0:1] * time_scale
@@ -328,33 +301,33 @@ class Optimize:
             space_scales = torch.sqrt(torch.clamp(L[-d:], min=0.0))
             v_space = P[:, -d:] * space_scales
 
-            new_V = torch.cat([v_time, v_space], dim=-1)
+            new_V = torch.cat([v_space, v_time], dim=-1)
 
             # Choose the positive time orientation when possible.
-            if new_V[:, 0].mean() < 0:
+            if new_V[:, -1].mean() < 0:
                 new_V = -new_V
 
             # Numerical safety: put rows back on de Sitter.
             new_V = manifold.projx(new_V)
 
-            A_check = self.get_vjvt(new_V, J1)
-            A_check = sym(A_check)
+            Q_check = self.get_gram(new_V, L_diag1)
+            Q_check = sym(Q_check)
 
             if edge_mask.any():
-                edge_error = A_check[edge_mask].abs().max().item()
+                edge_error = Q_check[edge_mask].abs().max().item()
             else:
                 edge_error = 0.0
 
             if nonedge_mask.any():
                 nonedge_violation = torch.clamp(
-                    A_check[nonedge_mask] + 1.0,
+                    Q_check[nonedge_mask] + 1.0,
                     min=0.0
                 ).max().item()
             else:
                 nonedge_violation = 0.0
 
-            diag_error = (torch.diag(A_check) - 1.0).abs().max().item()
-            eigvals = torch.linalg.eigvalsh(A_check)
+            diag_error = (torch.diag(Q_check) - 1.0).abs().max().item()
+            eigvals = torch.linalg.eigvalsh(Q_check)
             min_eig = eigvals[0].item()
 
         self.V = geoopt.ManifoldParameter(new_V, manifold=manifold)
@@ -367,4 +340,4 @@ class Optimize:
             "nonedge_violation": nonedge_violation,
             "diag_error": diag_error,
             "min_eig": min_eig,
-        } 
+        }
