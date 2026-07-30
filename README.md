@@ -21,7 +21,7 @@ $$
 \nu_i^\top L_d \nu_j < -1 & \text{if } \lbrace i,j \rbrace \notin E(\mathcal G)
 \end{cases}
 \qquad
-L_d = \begin{bmatrix} I_d & 0 \\ 0 & -1 \end{bmatrix}.
+L_d = \mathrm{diag}(I_d, -1).
 $$
 
 Such a $\nu$ gives $\Gamma_\nu = \langle r_{\nu_1},\dots,r_{\nu_N}\rangle$, a discrete convex cocompact subgroup of $\mathrm{Isom}(\mathbb H^d)$ with $a_i \mapsto r_{\nu_i}$ inducing $W_{\mathcal G} \cong \Gamma_\nu$, and $Q = \nu^\top L_d \nu$ is its Gram matrix. So it suffices to decide whether a $d$-dimensional normal matrix exists.
