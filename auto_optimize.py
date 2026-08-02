@@ -11,18 +11,15 @@ class AutoOptimize:
         self.d = d
         self.r = d + 1
 
-        # Diagonal of L_d = diag(1, ..., 1, -1)
         self.L_diag_np = np.ones(self.r, dtype=np.float64)
         self.L_diag_np[-1] = -1.0
 
-        # adjacency matrix
         adj = np.zeros((self.n, self.n), dtype=bool)
 
         for i in G.graph:
             for j in G.graph[i]:
                 adj[i, j] = True
 
-        # symmetry safety
         adj = adj | adj.T
 
         diag = np.eye(self.n, dtype=bool)
@@ -106,8 +103,11 @@ class AutoOptimize:
                     status(f"[{i+1}/{total}] Jacobian rank-deficient, skipping.")
                     break
 
-                status(f"[{i+1}/{total}] ADMM refine {attempt_idx+1}/{max_attempts}...")
-                O.admm(admm_iters, dtype=torch.float64)
-                admm_count += 1
+                # The last attempt is a verification only: refining after it
+                # would never be verified, since the next seed starts over.
+                if attempt_idx < max_attempts - 1:
+                    status(f"[{i+1}/{total}] ADMM refine {attempt_idx+1}/{max_attempts-1}...")
+                    O.admm(admm_iters, dtype=torch.float64)
+                    admm_count += 1
 
         return None

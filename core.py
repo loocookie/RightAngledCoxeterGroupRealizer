@@ -122,7 +122,6 @@ class Optimize:
             if neighbors:
                 G_adj_matrix[i, list(neighbors)] = 1.0
 
-        # Symmetrize, in case the input graph was not given symmetrically.
         adj = G_adj_matrix == 1.0
         adj = adj | adj.T
         diag_mask = torch.eye(G.n, dtype=torch.bool)
@@ -134,7 +133,6 @@ class Optimize:
         self.d = d
         self.r = self.d + 1
 
-        # Diagonal of L_d = diag(1, ..., 1, -1).
         self.L_diag = torch.ones(self.r, device=self.device)
         self.L_diag[-1] = -1.0
 
@@ -217,7 +215,6 @@ class Optimize:
             if d >= N:
                 raise ValueError("Dimension d must satisfy d <= N - 1.")
 
-            # Make masks symmetric, just in case the input graph was not perfectly symmetric.
             diag_mask = torch.eye(N, dtype=torch.bool, device=self.device)
 
             edge_mask = self.adj_mask.to(self.device)
@@ -233,23 +230,16 @@ class Optimize:
 
             def project_signature(M):
                 """
-                Projection-like step onto matrices with at most
-                one negative eigenvalue and at most d positive eigenvalues.
-
-                This is the nonconvex part.
-                We keep:
-                    - the most negative eigenvalue, if it is negative;
-                    - the largest d positive eigenvalues.
+                Keep the most negative eigenvalue, if it is negative, and
+                the largest d positive ones. This is the nonconvex part.
                 """
                 M = sym(M)
                 L, P = torch.linalg.eigh(M)
 
-                # Keep one negative direction.
                 neg_val = torch.clamp(L[0:1], max=0.0)
                 P_neg = P[:, 0:1]
                 out = (P_neg * neg_val) @ P_neg.T
 
-                # Keep d positive directions.
                 pos_vals = torch.clamp(L[-d:], min=0.0)
                 P_pos = P[:, -d:]
                 out = out + (P_pos * pos_vals) @ P_pos.T
@@ -277,7 +267,6 @@ class Optimize:
             report_every = max(1, num_epochs // 100)
 
             for epoch in range(num_epochs):
-                # x_i-updates: each is a projection/prox step.
                 X_elt = project_element(Z_sig - U)
                 Z_sig  = project_signature(X_elt + U)
                 U += X_elt - Z_sig
@@ -287,12 +276,9 @@ class Optimize:
                 ):
                     on_progress(epoch + 1, num_epochs)
 
-            # Final factorable Gram matrix.
-            # We use the signature projection so that V reconstruction is valid.
+            # Project once more, so that the factorization below is valid.
             Q_final = project_signature(Z_sig)
 
-            # Final spectral factorization:
-            # Q_final = -t t^T + X X^T.
             L, P = torch.linalg.eigh(Q_final)
 
             time_scale = torch.sqrt(torch.clamp(-L[0], min=0.0))
@@ -303,11 +289,9 @@ class Optimize:
 
             new_V = torch.cat([v_space, v_time], dim=-1)
 
-            # Choose the positive time orientation when possible.
             if new_V[:, -1].mean() < 0:
                 new_V = -new_V
 
-            # Numerical safety: put rows back on de Sitter.
             new_V = manifold.projx(new_V)
 
             Q_check = self.get_gram(new_V, L_diag1)

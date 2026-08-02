@@ -183,7 +183,7 @@ if "verify_result" in st.session_state and st.session_state.get("verify_key") ==
 st.toggle("Show Data", disabled=(O.G.n > 100), value=(False if O.G.n > 100 else st.session_state.get("show_data", False)), key="show_data")
 
 if st.session_state.get("show_data") and O.G.n <= 100:
-    alpha = 10  # 클수록 0 근처 더 강조
+    alpha = 10
     fig = px.imshow(
         np.tanh(alpha * O.get_gram(O.V, O.L_diag).cpu().detach().numpy()) / np.tanh(alpha),
         color_continuous_scale="RdBu",
