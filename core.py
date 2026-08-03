@@ -182,6 +182,14 @@ class Optimize:
                 )
             )
 
+            # A state round-trip turns Adam's step counter into a float32
+            # tensor, which drags 1 - beta ** step into float32 and costs an
+            # ulp per step. The counter is an exact integer, so restore its
+            # type; chunked optimization then matches one long run exactly.
+            for state in optimizer.state.values():
+                if isinstance(state.get("step"), torch.Tensor):
+                    state["step"] = int(state["step"].item())
+
         report_every = max(1, num_epochs // 100)
 
         for epoch in range(num_epochs):
@@ -288,9 +296,6 @@ class Optimize:
             v_space = P[:, -d:] * space_scales
 
             new_V = torch.cat([v_space, v_time], dim=-1)
-
-            if new_V[:, -1].mean() < 0:
-                new_V = -new_V
 
             new_V = manifold.projx(new_V)
 

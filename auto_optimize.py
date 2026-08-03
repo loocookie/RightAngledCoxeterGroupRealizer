@@ -1,7 +1,20 @@
+import time
+
 import numpy as np
 import torch
 from core import Optimize, random_start
+from export import format_schedule
 from verify import verify
+
+
+def format_elapsed(seconds):
+    h, rem = divmod(int(seconds), 3600)
+    m, s = divmod(rem, 60)
+    if h:
+        return f"{h}h {m:02d}m {s:02d}s"
+    if m:
+        return f"{m}m {s:02d}s"
+    return f"{seconds:.1f}s"
 
 
 class AutoOptimize:
@@ -43,11 +56,24 @@ class AutoOptimize:
               chunk=5000, max_chunks=20, tol=1e-4,
               edge_tol=0.001,
               admm_iters=1000, max_attempts=10,
-              prec=256, on_status=None):
+              prec=256, on_status=None, on_timing=None):
 
         def status(msg):
             if on_status is not None:
                 on_status(msg)
+
+        run_start = time.perf_counter()
+
+        config = {
+            "num_seeds": num_seeds,
+            "chunk": chunk,
+            "max_chunks": max_chunks,
+            "tol": tol,
+            "edge_tol": edge_tol,
+            "admm_iters": admm_iters,
+            "max_attempts": max_attempts,
+            "prec": prec,
+        }
 
         status("Generating starting points...")
         V_starts, v_seeds = self.get_starting_rnd(num_seeds, seed=seed)
@@ -57,10 +83,12 @@ class AutoOptimize:
             return None
 
         total = len(V_starts)
-        admm_count = 0
 
         for i, (V_init, v_seed) in enumerate(zip(V_starts, v_seeds)):
             O = Optimize(self.G, self.d, V_init, device)
+            seed_start = time.perf_counter()
+            ops = []
+            admm_count = 0
             init_edge, init_nonedge = O.evaluate()
             status(f"[{i+1}/{total}: seed {v_seed}] chunk 0/{max_chunks} | edge={init_edge:.10f}, nonedge={init_nonedge:.10f}")
             opt_state = None
@@ -69,6 +97,7 @@ class AutoOptimize:
 
             for chunk_idx in range(max_chunks):
                 opt_state = O.ro(chunk, opt_state=opt_state)
+                ops.append(("ro", chunk))
                 ro_chunks += 1
 
                 edge_err, nonedge_max = O.evaluate()
@@ -96,7 +125,23 @@ class AutoOptimize:
                 if result["result"] == "Verified":
                     Q_np = (V_np * self.L_diag_np) @ V_np.T
                     Q_np = 0.5 * (Q_np + Q_np.T)
-                    stats = {"seed": v_seed, "ro_iters": ro_chunks * chunk, "admm_iters": admm_count * admm_iters}
+                    stats = {
+                        "master_seed": seed,
+                        "seed": v_seed,
+                        "seed_index": i,
+                        "ro_iters": ro_chunks * chunk,
+                        "admm_iters": admm_count * admm_iters,
+                        "schedule": format_schedule(ops),
+                        "config": config,
+                    }
+
+                    if on_timing is not None:
+                        now = time.perf_counter()
+                        on_timing({
+                            "seed_seconds": now - seed_start,
+                            "total_seconds": now - run_start,
+                        })
+
                     return V_np, Q_np, result, stats
 
                 if result.get("message") == "The Jacobian submatrix DF_B is rank-deficient.":
@@ -108,6 +153,7 @@ class AutoOptimize:
                 if attempt_idx < max_attempts - 1:
                     status(f"[{i+1}/{total}] ADMM refine {attempt_idx+1}/{max_attempts-1}...")
                     O.admm(admm_iters, dtype=torch.float64)
+                    ops.append(("admm", admm_iters))
                     admm_count += 1
 
         return None

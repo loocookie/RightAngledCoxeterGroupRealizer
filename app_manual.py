@@ -4,7 +4,7 @@ import numpy as np
 import plotly.express as px
 from core import Graph, Optimize, random_start
 from verify import verify
-from export import build_archive, sanitize_name
+from export import build_archive, format_schedule, sanitize_name
 
 
 def text_to_graph(text):
@@ -43,6 +43,9 @@ st.title("Right Angled Coxeter Group Realizer")
 if "sk" not in st.session_state:
     st.session_state["sk"] = 0
 
+if "ops" not in st.session_state:
+    st.session_state["ops"] = []
+
 if "dvcs" not in st.session_state:
     dvcs = ["cpu"]
     if torch.cuda.is_available():
@@ -77,6 +80,7 @@ if settings_changed:
     O = Optimize(G, dim, V, dvc_menu)
     st.session_state["O"] = O
     st.session_state["opt_state"] = None
+    st.session_state["ops"] = []
     st.session_state["settings"] = current_settings
     st.session_state["sk"] += 1
 else:
@@ -90,6 +94,7 @@ def click_fixed():
     st.session_state["V"] = V.cpu()
     st.session_state["O"] = Optimize(G, dim, V, dvc_menu)
     st.session_state["opt_state"] = None
+    st.session_state["ops"] = []
     st.session_state["sk"] += 1
 
 
@@ -99,6 +104,7 @@ def click_rnd():
     st.session_state["V"] = V.cpu()
     st.session_state["O"] = Optimize(G, dim, V, dvc_menu)
     st.session_state["opt_state"] = None
+    st.session_state["ops"] = []
     st.session_state["sk"] += 1
 
 
@@ -131,6 +137,7 @@ if fitbtn:
     )
     bar.empty()
     st.session_state["opt_state"] = opt_state
+    st.session_state["ops"].append(("ro", int(st.session_state["iter_input"])))
     st.session_state["V"] = O.V.detach().cpu().clone()
     st.session_state["sk"] += 1
 
@@ -151,6 +158,7 @@ if rfnbtn:
     )
     bar.empty()
     st.session_state["opt_state"] = None
+    st.session_state["ops"].append(("admm", int(st.session_state["iter2_input"])))
     st.session_state["V"] = O.V.detach().cpu().clone()
     st.session_state["sk"] += 1
 
@@ -162,6 +170,7 @@ cntd, discntd = cached_evaluate(st.session_state["sk"], O)
 st.write("\n")
 st.write("Maximum orthogonality error:", cntd)
 st.write("Maximum hyperparallel inner product:", discntd)
+st.write("Schedule:", format_schedule(st.session_state["ops"]) or "N/A")
 
 col_v, col_prec, _ = st.columns((2, 3, 10), vertical_alignment="bottom")
 prec = col_prec.number_input("Precision (bits)", min_value=64, value=256, step=64, key="prec")
@@ -231,6 +240,7 @@ verify_fresh = st.session_state.get("verify_key") == (st.session_state["sk"], in
 if verify_fresh and verify_result is not None and verify_result["result"] == "Verified":
     export_name = st.text_input("Name", value="graph", key="export_name")
     safe_name = sanitize_name(export_name)
+    ops = st.session_state["ops"]
 
     with torch.no_grad():
         V_npy = O.V.detach().cpu().to(torch.float64).numpy()
@@ -247,7 +257,13 @@ if verify_fresh and verify_result is not None and verify_result["result"] == "Ve
             "V_np": V_npy,
             "Q_np": Q_npy,
             "verification": verify_result,
-            "search": {"mode": "manual", "seed": st.session_state.get("last_seed")},
+            "search": {
+                "mode": "manual",
+                "seed": st.session_state.get("last_seed"),
+                "ro_iters": sum(k for s, k in ops if s == "ro"),
+                "admm_iters": sum(k for s, k in ops if s == "admm"),
+                "schedule": format_schedule(ops),
+            },
             "device": dvc_menu,
         },
     )

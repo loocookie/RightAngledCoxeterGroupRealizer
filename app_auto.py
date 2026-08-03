@@ -3,7 +3,7 @@ import torch
 import numpy as np
 import plotly.express as px
 from core import Graph
-from auto_optimize import AutoOptimize
+from auto_optimize import AutoOptimize, format_elapsed
 from export import build_archive, sanitize_name
 
 
@@ -79,6 +79,11 @@ if st.button("Run"):
     def on_status(msg):
         status_box.write(msg)
 
+    def on_timing(t):
+        st.session_state["auto_timing"] = t
+
+    st.session_state.pop("auto_timing", None)
+
     outcome = AO.check(
         num_seeds=int(num_seeds),
         seed=int(seed_val),
@@ -91,6 +96,7 @@ if st.button("Run"):
         max_attempts=int(max_attempts),
         prec=int(prec),
         on_status=on_status,
+        on_timing=on_timing,
     )
     status_box.empty()
     if outcome is None:
@@ -107,7 +113,17 @@ if "auto_result" in st.session_state:
         st.write("**Verified.**")
         st.write(res["verify"])
         s = res["stats"]
-        st.write(f"Seed: {s['seed']} | RO iterations: {s['ro_iters']} | ADMM iterations: {s['admm_iters']}")
+        st.write(
+            f"Seed: {s['seed']} (master {s['master_seed']}, "
+            f"#{s['seed_index']} of {s['config']['num_seeds']}) | schedule: {s['schedule']}"
+        )
+
+        t = st.session_state.get("auto_timing")
+        if t is not None:
+            st.write(
+                f"Time: {format_elapsed(t['seed_seconds'])} on this seed, "
+                f"{format_elapsed(t['total_seconds'])} in total"
+            )
 
         V_np = res["V_np"]
         Q_np = res["Q_np"]

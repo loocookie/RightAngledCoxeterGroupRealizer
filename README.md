@@ -132,15 +132,22 @@ Enter a `Name`; the archive is `<name>_d<d>_<UTC timestamp>.zip` and every entry
 |---|---|
 | `<stem>_V.npy` | `V` as float64, rows indexed as in `vertices` |
 | `<stem>_Q.npy` | the Gram matrix `Q` |
-| `<stem>_V.txt` | the same `V` at `%.17g`, for reading without numpy |
+| `<stem>_V_normalized.npy` | each row of `V` divided by its own last coordinate, so every row ends in `1` and keeps its direction — a convenience view, not a normal matrix |
+| `<stem>_V.txt`, `<stem>_V_normalized.txt` | the same two matrices at `%.17g`, for reading without numpy |
 | `<stem>_graph.txt` | the adjacency list exactly as entered, so the run can be reproduced |
-| `<stem>_certificate.json` | the verifier output plus $d$, $N$, $\lvert E(\mathcal G) \rvert$, the vertex names in row order, the seed and iteration counts, the environment (device, torch/numpy/python-flint versions, platform), and the creation time |
+| `<stem>_certificate.json` | the verifier output plus $d$, $N$, $\lvert E(\mathcal G) \rvert$, the vertex names in row order, the full search record (seeds, schedule, and every search parameter), the environment (device, torch/numpy/python-flint versions, platform), and the creation time |
 
 The vertex list matters: the apps rename vertices to $0,\dots,N-1$ internally, and it is the only record of which row of `V` belongs to which vertex.
 
+The export negates `V` as a whole when its last coordinates come out negative. Both $Q = \nu^\top L_d \nu$ and the certificate are invariant under a global sign change — $F$ is quadratic, so $F(-\hat\nu) = F(\hat\nu)$ and $F'(-\hat\nu) = -F'(\hat\nu)$, leaving $\eta$, $\beta$ and hence $D$ and $r_1$ untouched — so this happens after verification and needs no re-check.
+
 ### Reproducibility
 
-Both apps draw their initial point through the same `core.random_start(N, d, seed)`, which uses a private `torch.Generator` on the CPU. So a seed reported by the automated app can be typed into the manual app's `Fixed seed` and reproduces the same starting point bit-for-bit — and the same certificate, given the same iteration counts and the same device. Generating on the CPU also means the starting point does not depend on where the optimization then runs, and the global RNG is left untouched.
+Both apps draw their initial point through the same `core.random_start(N, d, seed)`, which uses a private `torch.Generator` on the CPU. So a seed reported by the automated app can be typed into the manual app's `Fixed seed` and reproduces the same starting point bit-for-bit — and the same certificate, given the same schedule and the same device.
+
+For an automated run the certificate records the whole invocation, not just the outcome: the `master_seed` typed into the app, the `seed` actually used and its 0-based `seed_index` among the `num_seeds` drawn from the master, and a `config` block with every parameter the search took (`chunk`, `max_chunks`, `tol`, `edge_tol`, `admm_iters`, `max_attempts`, `prec`). That is enough to re-issue the same automated run from the certificate alone, and it makes explicit how many initial points were tried before one succeeded.
+
+The schedule is recorded as a run-length encoded log such as `ro 5000x3 -> admm 1000x2`, because the block structure matters and totals are not enough: each `admm` call restarts from $U = 0$, so $1000 \times 3$ is not $3000$, and an `admm` call clears the optimizer state, so a `Fit` that follows a `Refine` restarts Adam rather than continuing it. Consecutive `Fit` clicks do carry the state and reproduce one long run exactly. Generating on the CPU also means the starting point does not depend on where the optimization then runs, and the global RNG is left untouched.
 
 Re-running the *search* elsewhere is best-effort: float32 kernels differ across CPU ISAs, GPU architectures, thread counts and torch versions, and thousands of Adam steps amplify any such difference. This is why the environment is recorded. It does not affect the result — the certificate depends only on `V.npy`, which anyone can re-verify with `verify.verify` on any machine.
 

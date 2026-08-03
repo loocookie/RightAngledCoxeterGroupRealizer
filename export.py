@@ -10,10 +10,24 @@ import torch
 
 
 NOTES = {
-    "V": "rows are the normal vectors nu_i, i.e. V = nu^T",
+    "V": (
+        "rows are the normal vectors nu_i, i.e. V = nu^T; the global sign is "
+        "chosen so the last coordinates are positive, which leaves Q and the "
+        "certificate unchanged"
+    ),
+    "V_normalized": (
+        "the rows of V, each divided by its own last coordinate, so every row "
+        "ends in 1 and keeps its direction; a convenience view, not a normal "
+        "matrix -- the certificate applies to V"
+    ),
     "Q": "Q = V L_diag V^T = nu^T L_d nu, L_diag = diag(1, ..., 1, -1)",
     "D": "certified lower bound",
     "r1": "certified upper bound",
+    "search": (
+        "seed_index is 0-based within the num_seeds seeds drawn from "
+        "master_seed; core.random_start(N, d, seed) rebuilds the starting "
+        "point from search.seed alone"
+    ),
     "reproducibility": (
         "Re-running the search from `search.seed` reproduces this V only on "
         "the same device, torch build and CPU/GPU architecture. The "
@@ -21,6 +35,25 @@ NOTES = {
         "on any machine."
     ),
 }
+
+
+def format_schedule(ops):
+    """
+    Run-length encode an ordered [(stage, iters), ...] log into e.g.
+    "ro 5000x3 -> admm 1000x2 -> ro 2000x1".
+
+    The block structure matters: each admm() call restarts from U = 0, so
+    1000 iterations three times is not the same as 3000 at once, and an ro()
+    call that starts without the previous optimizer state restarts Adam.
+    """
+
+    runs = []
+    for stage, iters in ops:
+        if runs and runs[-1][0] == stage and runs[-1][1] == iters:
+            runs[-1][2] += 1
+        else:
+            runs.append([stage, iters, 1])
+    return " -> ".join(f"{s} {n}x{c}" for s, n, c in runs)
 
 
 def _environment(device):
@@ -75,6 +108,11 @@ def build_archive(name, graph_text, vertices, d, num_edges,
     V_np = np.asarray(V_np, dtype=np.float64)
     Q_np = np.asarray(Q_np, dtype=np.float64)
 
+    if V_np[:, -1].mean() < 0:
+        V_np = -V_np
+
+    V_normalized = V_np / V_np[:, -1:]
+
     certificate = {
         "name": safe_name,
         "stem": stem,
@@ -93,7 +131,9 @@ def build_archive(name, graph_text, vertices, d, num_edges,
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
         z.writestr(f"{stem}_V.npy", _npy_bytes(V_np))
         z.writestr(f"{stem}_Q.npy", _npy_bytes(Q_np))
+        z.writestr(f"{stem}_V_normalized.npy", _npy_bytes(V_normalized))
         z.writestr(f"{stem}_V.txt", _txt_bytes(V_np))
+        z.writestr(f"{stem}_V_normalized.txt", _txt_bytes(V_normalized))
         z.writestr(f"{stem}_graph.txt", graph_text)
         z.writestr(f"{stem}_certificate.json", json.dumps(certificate, indent=2))
 
