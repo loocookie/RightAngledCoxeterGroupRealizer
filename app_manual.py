@@ -112,7 +112,7 @@ st.write("Current seed:", st.session_state.get("last_seed", "N/A"))
 st.write("Current dimension:", dim)
 
 col1, col0, col05, _ = st.columns((4.5, 3.5, 4, 10), vertical_alignment="bottom")
-col2, col225, _, col3, col35, col4, _ = st.columns((2, 3, 1, 3, 3, 5, 5), vertical_alignment="bottom")
+col2, col225, _, col3, col35, col36, col4, _ = st.columns((2, 3, 1, 3, 3, 3, 5, 1.5), vertical_alignment="bottom")
 
 f64 = col4.toggle("Force float64", value=st.session_state.get("f64", False))
 st.session_state["f64"] = f64
@@ -143,22 +143,26 @@ if fitbtn:
 
 rfnbtn = col3.button("Refine")
 iter2_input = col35.number_input("Iterations", value=20, min_value=1, step=1, key="iter2_input")
+blocks_input = col36.number_input("Blocks", value=1, min_value=1, step=1, key="blocks_input")
 
 if rfnbtn:
+    iters = int(st.session_state["iter2_input"])
+    blocks = int(st.session_state["blocks_input"])
+    dtype = torch.float64 if f64 else torch.float32
     bar = st.progress(0, text="Refining...")
 
-    def on_refine_progress(current, total):
-        bar.progress(current / total, text=f"Refining... {current}/{total}")
+    for b in range(blocks):
+        def on_refine_progress(current, total, b=b):
+            bar.progress(
+                (b + current / total) / blocks,
+                text=f"Refining... block {b+1}/{blocks}, {current}/{total}",
+            )
 
-    dtype = torch.float64 if f64 else torch.float32
-    O.admm(
-        st.session_state["iter2_input"],
-        dtype=dtype,
-        on_progress=on_refine_progress,
-    )
+        O.admm(iters, dtype=dtype, on_progress=on_refine_progress)
+        st.session_state["ops"].append(("admm", iters))
+
     bar.empty()
     st.session_state["opt_state"] = None
-    st.session_state["ops"].append(("admm", int(st.session_state["iter2_input"])))
     st.session_state["V"] = O.V.detach().cpu().clone()
     st.session_state["sk"] += 1
 
@@ -168,8 +172,8 @@ def cached_evaluate(sk, _O):
 
 cntd, discntd = cached_evaluate(st.session_state["sk"], O)
 st.write("\n")
-st.write("Maximum orthogonality error:", cntd)
-st.write("Maximum hyperparallel inner product:", discntd)
+st.write("edge:", cntd)
+st.write("nonedge:", discntd)
 st.write("Schedule:", format_schedule(st.session_state["ops"]) or "N/A")
 
 col_v, col_prec, _ = st.columns((2, 3, 10), vertical_alignment="bottom")

@@ -113,7 +113,8 @@ def verify(V_np, adj_mask, n, d, prec=256):
                     val = lorentz_inner_ball(i, j)
                     if not (val < arb(-1)):
                         return {"result": "Inconclusive",
-                                "message": "Further refinement may be required."}
+                                "message": "Further refinement may be required.",
+                                "D": float(discr.lower())}
         return {
             "result": "Verified",
             "D": float(discr.lower()),
@@ -125,4 +126,5 @@ def verify(V_np, adj_mask, n, d, prec=256):
         }
     else:
         return {"result": "Inconclusive",
-                "message": "Needs more refinement or try other seeds"}
+                "message": "Needs more refinement or try other seeds",
+                "D": float(discr.lower())}

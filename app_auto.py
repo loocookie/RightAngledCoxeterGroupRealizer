@@ -63,13 +63,17 @@ num_seeds = col_k.number_input("Num seeds", min_value=1, value=10, step=1, key="
 seed_val = col_seed.number_input("Seed", min_value=0, value=0, step=1, key="seed_input")
 
 adv = st.expander("Advanced")
-col_a1, col_a2, col_a3 = adv.columns(3)
-chunk = col_a1.number_input("Chunk size", min_value=100, value=5000, step=100, key="chunk")
-max_chunks = col_a1.number_input("Max chunks", min_value=1, value=20, step=1, key="max_chunks")
-tol = col_a2.number_input("Loss tol", min_value=0.0, value=1e-2, format="%.2e", key="tol")
-edge_tol = col_a2.number_input("Edge tol", min_value=0.0, value=3e-3, format="%.2e", key="edge_tol")
-admm_iters = col_a3.number_input("ADMM iters", min_value=1, value=1000, step=100, key="admm_iters")
-max_attempts = col_a3.number_input("Max attempts", min_value=1, value=10, step=1, key="max_attempts")
+col_r1c1, col_r1c2, col_r1c3, col_r1c4 = adv.columns((2, 1, 1, 2))
+chunk = col_r1c1.number_input("Chunk size", min_value=100, value=1000, step=100, key="chunk")
+tol = col_r1c2.number_input("Loss tol", min_value=0.0, value=5e-4, format="%.2e", key="tol")
+max_stalls = col_r1c3.number_input("Max stalls", min_value=1, value=3, step=1, key="max_stalls")
+admm_iters = col_r1c4.number_input("ADMM iters", min_value=1, value=1000, step=100, key="admm_iters")
+
+col_r2c1, col_r2c2, col_r2c3 = adv.columns((2, 2, 2))
+max_chunks = col_r2c1.number_input("Max chunks", min_value=1, value=20, step=1, key="max_chunks")
+edge_tol = col_r2c2.number_input("Edge tol", min_value=0.0, value=2e-3, format="%.2e", key="edge_tol")
+max_attempts = col_r2c3.number_input("Max attempts", min_value=1, value=10, step=1, key="max_attempts")
+
 prec = adv.number_input("Precision (bits)", min_value=64, value=256, step=64, key="prec")
 
 if st.button("Run"):
@@ -79,11 +83,6 @@ if st.button("Run"):
     def on_status(msg):
         status_box.write(msg)
 
-    def on_timing(t):
-        st.session_state["auto_timing"] = t
-
-    st.session_state.pop("auto_timing", None)
-
     outcome = AO.check(
         num_seeds=int(num_seeds),
         seed=int(seed_val),
@@ -91,24 +90,28 @@ if st.button("Run"):
         chunk=int(chunk),
         max_chunks=int(max_chunks),
         tol=float(tol),
+        max_stalls=int(max_stalls),
         edge_tol=float(edge_tol),
         admm_iters=int(admm_iters),
         max_attempts=int(max_attempts),
         prec=int(prec),
         on_status=on_status,
-        on_timing=on_timing,
     )
     status_box.empty()
-    if outcome is None:
+    V_np, Q_np, verify_result, stats = outcome
+    if V_np is None:
         st.session_state["auto_result"] = None
+        st.session_state["auto_failed"] = stats
     else:
-        V_np, Q_np, verify_result, stats = outcome
         st.session_state["auto_result"] = {"V_np": V_np, "Q_np": Q_np, "verify": verify_result, "stats": stats}
 
 if "auto_result" in st.session_state:
     res = st.session_state["auto_result"]
     if res is None:
         st.write("No solution found.")
+        f = st.session_state.get("auto_failed")
+        if f is not None:
+            st.write(f"Failed: {f['ro_failed']} in RO, {f['admm_failed']} in ADMM")
     else:
         st.write("**Verified.**")
         st.write(res["verify"])
@@ -118,12 +121,10 @@ if "auto_result" in st.session_state:
             f"#{s['seed_index']} of {s['config']['num_seeds']}) | schedule: {s['schedule']}"
         )
 
-        t = st.session_state.get("auto_timing")
-        if t is not None:
-            st.write(
-                f"Time: {format_elapsed(t['seed_seconds'])} on this seed, "
-                f"{format_elapsed(t['total_seconds'])} in total"
-            )
+        st.write(
+            f"Time: {format_elapsed(s['seed_seconds'])} on this seed, "
+            f"{format_elapsed(s['total_seconds'])} in total"
+        )
 
         V_np = res["V_np"]
         Q_np = res["Q_np"]

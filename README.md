@@ -36,7 +36,7 @@ pip install -r requirements.txt
 
 Python 3.10+. The pinned `torch==2.11.0+cu128` wheel targets CUDA 12.8.
 
-CPU and CUDA cross over at roughly $N(d+1) \approx 1000$: below that the kernel-launch overhead dominates and CPU is faster, above it CUDA wins and the gap widens with size.
+Prefer the CPU. It was faster at every size tested up to $N \approx 300$, and CUDA — limited by per-iteration launch overhead rather than by arithmetic — only overtakes it near $N \approx 400$. The ADMM stage crosses over much earlier, near $N \approx 130$, since each of its iterations takes an eigendecomposition; but it runs only on an initial point that has already passed the search thresholds, so it rarely decides the choice. Cost grows with $N^2$ and only weakly with $d$, which enters through the matmul rather than the elementwise passes over the $N \times N$ Gram matrix.
 
 ## Entry points
 
@@ -66,7 +66,7 @@ Vertex names are arbitrary strings and are renamed to $0,\dots,N-1$ internally. 
 
 For the search to be meaningful, $\mathcal G$ should be **no-square**, i.e. contain no induced $4$-cycle; this is exactly the condition for $W_{\mathcal G}$ to be Gromov-hyperbolic.
 
-`Dimension` is $d$, with $2 \le d \le N-1$. The paper's applications take $d = 5$.
+`Dimension` is $d$, with $2 \le d \le N-1$.
 
 ## Pipeline
 
@@ -79,6 +79,12 @@ Both stages are needed, and in this order. Riemannian optimization reaches a nei
 **3. Verification** (`verify.verify`). Applies the Chen–Womersley criterion for underdetermined systems to the equality constraints, and checks the strict inequalities over the resulting enclosure. Every computation except the choice of the basis index set is carried out in ball arithmetic (`python-flint` / Arb), so a `Verified` verdict is rigorous.
 
 Neither search stage carries a convergence guarantee; soundness rests entirely on stage 3.
+
+Verification is the memory-hungry step. It builds dense ball-arithmetic matrices whose shapes come from the number of equality constraints, $N + \lvert E(\mathcal G) \rvert$, and the number of unknowns, $N(d+1)$, and allocates them all at once — there is no streaming mode. A working figure for the total is
+
+$$100 \bigl(N + \lvert E(\mathcal G) \rvert\bigr)\bigl(N + \lvert E(\mathcal G) \rvert + N(d+1)\bigr) \text{ bytes},$$
+
+which exhausts a 32 GB machine once that product passes a few times $10^8$. **The failure is a `MemoryError`, not an `Inconclusive`** — the verifier has no verdict to report, it simply cannot run. The requirement grows like $N^2$, so doubling the available memory raises the largest workable $N$ by only about $\sqrt 2$. The unrelated case of more constraints than unknowns, $N + \lvert E(\mathcal G) \rvert > N(d+1)$, is checked before anything large is allocated and does report `Inconclusive`.
 
 ## Reading the certificate
 
@@ -97,6 +103,8 @@ On success these fields are reported:
 | `beta` | norm of the inverse Jacobian submatrix; a conditioning measure of the realization, and unlike `eta` it does not improve with more refinement |
 | `K` | Lipschitz bound of the Jacobian, $2(d+1)$ |
 | `prec` | working precision of the ball arithmetic, in bits |
+
+Both apps stop at the first point that passes, so `V` is only as accurate as certification demanded and `eta` and `r1` are correspondingly loose. If you want a sharper normal matrix — a smaller residual and a tighter enclosure — run more ADMM before verifying. The manual app is the place to do that, and since a seed from an automated run reproduces its starting point exactly, an automated result can be picked up there and refined further.
 
 ## Manual mode
 
@@ -120,7 +128,9 @@ Fit (many iterations)
 
 ## Automated mode
 
-`app_auto.py` runs the whole loop: for each of `Num seeds` random initial points, Riemannian optimization in chunks until the residuals pass the thresholds or the loss stops improving, then alternating verification and ADMM refinement. It stops at the first `Verified`. Defaults are reasonable; the `Advanced` expander exposes the iteration budgets, the thresholds and `Precision (bits)`.
+`app_auto.py` runs the whole loop: for each of `Num seeds` random initial points, Riemannian optimization in chunks until the residuals pass the thresholds or the seed is judged stuck, then alternating verification and ADMM refinement. It stops at the first `Verified`. The `Advanced` expander exposes the iteration budgets, the thresholds and `Precision (bits)`; the defaults suit small graphs, and a run that reports no solution should first be retried with a larger budget rather than read as evidence of none.
+
+A seed is judged stuck once `Max stalls` chunks have failed to improve the loss on its best value so far by a relative `Loss tol`. The comparison is against the best value seen, so a loss that oscillates without improving still counts as stalled. The problem is nonconvex and no seed is guaranteed to converge, so the strategy is to try many initial points and cut the unpromising ones early; a seed dropped too soon costs time, not correctness, since the certificate stands on its own. Both settings are meant to be judged by feel rather than computed — a larger graph improves less per chunk, and so wants a smaller `Loss tol` as well as more `Max chunks`, since it needs more iterations before the residuals come down.
 
 ## Output archive
 
@@ -139,15 +149,15 @@ Enter a `Name`; the archive is `<name>_d<d>_<UTC timestamp>.zip` and every entry
 
 The vertex list matters: the apps rename vertices to $0,\dots,N-1$ internally, and it is the only record of which row of `V` belongs to which vertex.
 
-The export negates `V` as a whole when its last coordinates come out negative. Both $Q = \nu^\top L_d \nu$ and the certificate are invariant under a global sign change — $F$ is quadratic, so $F(-\hat\nu) = F(\hat\nu)$ and $F'(-\hat\nu) = -F'(\hat\nu)$, leaving $\eta$, $\beta$ and hence $D$ and $r_1$ untouched — so this happens after verification and needs no re-check.
+The export negates `V` as a whole when its last coordinates come out negative. Both $Q$ and the certificate are invariant under a global sign change, so this happens after verification and needs no re-check.
 
 ### Reproducibility
 
-Both apps draw their initial point through the same `core.random_start(N, d, seed)`, which uses a private `torch.Generator` on the CPU. So a seed reported by the automated app can be typed into the manual app's `Fixed seed` and reproduces the same starting point bit-for-bit — and the same certificate, given the same schedule and the same device.
+Both apps draw their initial point through the same `core.random_start(N, d, seed)`, which uses a private `torch.Generator` on the CPU. So a seed reported by the automated app can be typed into the manual app's `Fixed seed` and reproduces the same starting point bit-for-bit — and the same certificate, given the same schedule and the same device. Drawing it on the CPU also means the starting point does not depend on which device the optimization then runs on.
 
-For an automated run the certificate records the whole invocation, not just the outcome: the `master_seed` typed into the app, the `seed` actually used and its 0-based `seed_index` among the `num_seeds` drawn from the master, and a `config` block with every parameter the search took (`chunk`, `max_chunks`, `tol`, `edge_tol`, `admm_iters`, `max_attempts`, `prec`). That is enough to re-issue the same automated run from the certificate alone, and it makes explicit how many initial points were tried before one succeeded.
+For an automated run the certificate records the whole invocation, not just the outcome: the `master_seed` typed into the app, the `seed` actually used and its 0-based `seed_index` among the `num_seeds` drawn from the master, a `config` block with every parameter the search took, and the elapsed time both for the successful seed and for the run as a whole. That is enough to re-issue the same automated run from the certificate alone, and it makes explicit how many initial points were tried before one succeeded.
 
-The schedule is recorded as a run-length encoded log such as `ro 5000x3 -> admm 1000x2`, because the block structure matters and totals are not enough: each `admm` call restarts from $U = 0$, so $1000 \times 3$ is not $3000$, and an `admm` call clears the optimizer state, so a `Fit` that follows a `Refine` restarts Adam rather than continuing it. Consecutive `Fit` clicks do carry the state and reproduce one long run exactly. Generating on the CPU also means the starting point does not depend on where the optimization then runs, and the global RNG is left untouched.
+The schedule is recorded as a run-length encoded log such as `ro 5000x3 -> admm 1000x2`, because the block structure matters and totals are not enough: each `admm` call restarts from $U = 0$, so $1000 \times 3$ is not $3000$, and an `admm` call clears the optimizer state, so a `Fit` that follows a `Refine` restarts Adam rather than continuing it. Consecutive `Fit` clicks do carry the state and reproduce one long run exactly.
 
 Re-running the *search* elsewhere is best-effort: float32 kernels differ across CPU ISAs, GPU architectures, thread counts and torch versions, and thousands of Adam steps amplify any such difference. This is why the environment is recorded. It does not affect the result — the certificate depends only on `V.npy`, which anyone can re-verify with `verify.verify` on any machine.
 
