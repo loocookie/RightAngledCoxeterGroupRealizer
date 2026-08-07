@@ -93,7 +93,9 @@ which exhausts a 32 GB machine once that product passes a few times $10^8$. **Th
 | `Verified` | An exact $d$-dimensional normal matrix of $\mathcal G$ exists near the computed one, so $W_{\mathcal G}$ is realized in $\mathbb H^d$. |
 | `Inconclusive` | The criterion did not pass, or the constraints outnumber the unknowns, or the Jacobian submatrix was rank-deficient. Refine further, or restart from another seed. |
 
-On success these fields are reported:
+Both apps display the residuals the search works against: `edge`, the largest $\lvert \nu_i^\top L_d \nu_j \rvert$ over edges, and `nonedge`, the largest $\nu_i^\top L_d \nu_j$ over non-edges, which has to stay below $-1$.
+
+On success these fields are reported, and `D` comes back on a failed attempt too, so the run can be watched climbing towards $0$:
 
 | Field | Meaning |
 |---|---|
@@ -111,12 +113,12 @@ Both apps stop at the first point that passes, so `V` is only as accurate as cer
 1. **Fixed seed / Random seed** — draw a new initial point.
 2. **Fit** — Riemannian optimization for `Iterations` steps; repeated clicks continue from the current optimizer state.
 3. **Force float64** — switch to double precision. Enable before refining for certification; it disables reseeding and `Fit`.
-4. **Refine** — ADMM for `Iterations` steps.
+4. **Refine** — ADMM for `Iterations` steps, repeated `Blocks` times. The two are separate because each block restarts ADMM, and several short blocks refine further than one long one.
 5. **Verify** — certify at `Precision (bits)` working precision.
 
 ```
 Fit (many iterations)
-  -> residuals: orthogonality error small, all non-edge inner products < -1
+  -> residuals: edge close to 0, nonedge below -1
   -> enable Force float64
   -> Refine
   -> Verify
@@ -128,9 +130,11 @@ Fit (many iterations)
 
 ## Automated mode
 
-`app_auto.py` runs the whole loop: for each of `Num seeds` random initial points, Riemannian optimization in chunks until the residuals pass the thresholds or the seed is judged stuck, then alternating verification and ADMM refinement. It stops at the first `Verified`. The `Advanced` expander exposes the iteration budgets, the thresholds and `Precision (bits)`; the defaults suit small graphs, and a run that reports no solution should first be retried with a larger budget rather than read as evidence of none.
+`app_auto.py` runs the whole loop: for each of `Num seeds` random initial points, Riemannian optimization in chunks until the residuals pass — `edge` at most `Edge tol`, `nonedge` strictly below $-1$ — or the seed is judged stuck, then alternating verification and ADMM refinement. It stops at the first `Verified`, and on failure reports how many initial points were lost at each of the two stages. The `Advanced` expander exposes the iteration budgets, the thresholds and `Precision (bits)`; the defaults suit small graphs, and a run that reports no solution should first be retried with a larger budget rather than read as evidence of none.
 
 A seed is judged stuck once `Max stalls` chunks have failed to improve the loss on its best value so far by a relative `Loss tol`. The comparison is against the best value seen, so a loss that oscillates without improving still counts as stalled. The problem is nonconvex and no seed is guaranteed to converge, so the strategy is to try many initial points and cut the unpromising ones early; a seed dropped too soon costs time, not correctness, since the certificate stands on its own. Both settings are meant to be judged by feel rather than computed — a larger graph improves less per chunk, and so wants a smaller `Loss tol` as well as more `Max chunks`, since it needs more iterations before the residuals come down.
+
+Passing the thresholds does not hand the point straight to ADMM. The search keeps running for a further $\max(5000,\ 0.15\,t)$ iterations, where $t$ is what it took to get there, and then falls back to the iterate with the largest non-edge margin among those whose orthogonality error is no worse than at the moment of passing. A point that only just clears $\nu_i^\top L_d \nu_j < -1$ makes a poor starting point for ADMM, and the fallback rule means this step cannot leave the search worse off than stopping at the threshold would have. The lower bound matters because an initial point good enough to pass within a chunk or two is the least refined of all.
 
 ## Output archive
 
@@ -155,7 +159,7 @@ The export negates `V` as a whole when its last coordinates come out negative. B
 
 Both apps draw their initial point through the same `core.random_start(N, d, seed)`, which uses a private `torch.Generator` on the CPU. So a seed reported by the automated app can be typed into the manual app's `Fixed seed` and reproduces the same starting point bit-for-bit — and the same certificate, given the same schedule and the same device. Drawing it on the CPU also means the starting point does not depend on which device the optimization then runs on.
 
-For an automated run the certificate records the whole invocation, not just the outcome: the `master_seed` typed into the app, the `seed` actually used and its 0-based `seed_index` among the `num_seeds` drawn from the master, a `config` block with every parameter the search took, and the elapsed time both for the successful seed and for the run as a whole. That is enough to re-issue the same automated run from the certificate alone, and it makes explicit how many initial points were tried before one succeeded.
+For an automated run the certificate records the whole invocation, not just the outcome: the `master_seed` typed into the app, the `seed` actually used and its 0-based `seed_index` among the `num_seeds` drawn from the master, a `config` block that mirrors the `Advanced` settings one for one, and the elapsed time both for the successful seed and for the run as a whole. That is enough to re-issue the same automated run from the certificate alone, and it makes explicit how many initial points were tried before one succeeded.
 
 The schedule is recorded as a run-length encoded log such as `ro 5000x3 -> admm 1000x2`, because the block structure matters and totals are not enough: each `admm` call restarts from $U = 0$, so $1000 \times 3$ is not $3000$, and an `admm` call clears the optimizer state, so a `Fit` that follows a `Refine` restarts Adam rather than continuing it. Consecutive `Fit` clicks do carry the state and reproduce one long run exactly.
 
