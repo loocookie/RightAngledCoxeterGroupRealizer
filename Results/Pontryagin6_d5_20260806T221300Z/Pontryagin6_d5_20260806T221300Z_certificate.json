@@ -192,6 +192,7 @@
       "tol": 0.0001,
       "max_stalls": 5,
       "edge_tol": 0.002,
+      "prelude": 0,
       "admm_iters": 1000,
       "max_attempts": 100,
       "prec": 256

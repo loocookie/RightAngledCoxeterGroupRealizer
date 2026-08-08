@@ -74,7 +74,9 @@ max_chunks = col_r2c1.number_input("Max chunks", min_value=1, value=20, step=1, 
 edge_tol = col_r2c2.number_input("Edge tol", min_value=0.0, value=2e-3, format="%.2e", key="edge_tol")
 max_attempts = col_r2c3.number_input("Max attempts", min_value=1, value=10, step=1, key="max_attempts")
 
-prec = adv.number_input("Precision (bits)", min_value=64, value=256, step=64, key="prec")
+col_r3c1, col_r3c2, _ = adv.columns((2, 2, 2))
+prelude = col_r3c1.number_input("Prelude", min_value=0, value=0, step=100, key="prelude")
+prec = col_r3c2.number_input("Precision (bits)", min_value=64, value=256, step=64, key="prec")
 
 if st.button("Run"):
     AO = AutoOptimize(G, int(dim))
@@ -92,6 +94,7 @@ if st.button("Run"):
         tol=float(tol),
         max_stalls=int(max_stalls),
         edge_tol=float(edge_tol),
+        prelude=int(prelude),
         admm_iters=int(admm_iters),
         max_attempts=int(max_attempts),
         prec=int(prec),
@@ -111,7 +114,10 @@ if "auto_result" in st.session_state:
         st.write("No solution found.")
         f = st.session_state.get("auto_failed")
         if f is not None:
-            st.write(f"Failed: {f['ro_failed']} in RO, {f['admm_failed']} in ADMM")
+            msg = f"Failed: {f['ro_failed']} in RO, {f['admm_failed']} in ADMM"
+            if f["admm_failed_seeds"]:
+                msg += " (seeds " + ", ".join(str(x) for x in f["admm_failed_seeds"]) + ")"
+            st.write(msg)
     else:
         st.write("**Verified.**")
         st.write(res["verify"])
