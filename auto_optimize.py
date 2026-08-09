@@ -51,7 +51,6 @@ class AutoOptimize:
 
         seeds = [int(torch.randint(0, 2**32 - 1, (1,), generator=g).item()) for _ in range(num_seeds)]
 
-        # RO runs in float32; admm() promotes to float64.
         V_starts = [random_start(self.n, self.d, s)[0] for s in seeds]
 
         return V_starts, seeds
