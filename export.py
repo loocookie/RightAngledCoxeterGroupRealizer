@@ -30,9 +30,9 @@ NOTES = {
     ),
     "reproducibility": (
         "Re-running the search from `search.seed` reproduces this V only on "
-        "the same device, torch build and CPU/GPU architecture. The "
-        "certificate does not depend on any of that: V.npy can be re-verified "
-        "on any machine."
+        "the same device, thread count, torch build and CPU/GPU architecture. "
+        "The certificate does not depend on any of that: V.npy can be "
+        "re-verified on any machine."
     ),
 }
 
@@ -56,7 +56,7 @@ def format_schedule(ops):
     return " -> ".join(f"{s} {n}x{c}" for s, n, c in runs)
 
 
-def _environment(device):
+def _environment(ro_device, admm_device, threads):
     try:
         import flint
         flint_version = getattr(flint, "__version__", "unknown")
@@ -64,7 +64,11 @@ def _environment(device):
         flint_version = "unavailable"
 
     return {
-        "device": str(device),
+        "ro_device": str(ro_device),
+        "admm_device": str(admm_device),
+        # The thread count changes how OpenMP splits the reductions, so the
+        # search path is only reproducible at the same value.
+        "torch_threads": int(threads),
         "torch": torch.__version__,
         "numpy": np.__version__,
         "python_flint": flint_version,
@@ -93,7 +97,8 @@ def _txt_bytes(arr):
 
 
 def build_archive(name, graph_text, vertices, d, num_edges,
-                  V_np, Q_np, verification, search, device):
+                  V_np, Q_np, verification, search, ro_device, admm_device,
+                  threads):
     """
     Bundle one certified run into a single zip.
 
@@ -123,7 +128,7 @@ def build_archive(name, graph_text, vertices, d, num_edges,
         "vertices": [str(v) for v in vertices],
         "verification": dict(verification),
         "search": dict(search),
-        "environment": _environment(device),
+        "environment": _environment(ro_device, admm_device, threads),
         "notes": NOTES,
     }
 

@@ -56,10 +56,10 @@ class AutoOptimize:
 
         return V_starts, seeds
 
-    def check(self, num_seeds, seed=None, device="cpu",
+    def check(self, num_seeds, seed=None, ro_device="cpu", admm_device=None,
               chunk=5000, max_chunks=20, tol=1e-4, max_stalls=3,
               edge_tol=0.001, prelude=0,
-              admm_iters=1000, max_attempts=10,
+              admm_iters=250, verify_every=4, max_attempts=10,
               prec=256, on_status=None):
 
         def status(msg):
@@ -77,11 +77,12 @@ class AutoOptimize:
             "edge_tol": edge_tol,
             "prelude": prelude,
             "admm_iters": admm_iters,
+            "verify_every": verify_every,
             "max_attempts": max_attempts,
             "prec": prec,
         }
 
-        status("Generating starting points...")
+        status("generating starting points...")
         V_starts, v_seeds = self.get_starting_rnd(num_seeds, seed=seed)
 
         e = int(np.triu(self.adj_mask_np, k=1).sum())
@@ -95,17 +96,18 @@ class AutoOptimize:
         admm_failed_seeds = []
 
         for i, (V_init, v_seed) in enumerate(zip(V_starts, v_seeds)):
-            O = Optimize(self.G, self.d, V_init, device)
+            O = Optimize(self.G, self.d, V_init, ro_device)
             seed_start = time.perf_counter()
             ops = []
             admm_count = 0
 
-            if prelude:
-                O.admm(prelude, dtype=torch.float32)
-                ops.append(("admm", prelude))
+            for b in range(prelude):
+                status(f"[{i+1}/{total}: seed {v_seed}] prelude {b+1}/{prelude}")
+                O.admm(admm_iters, dtype=torch.float32, device=admm_device)
+                ops.append(("admm", admm_iters))
 
             edge_err, nonedge_max = O.evaluate()
-            status(f"[{i+1}/{total}: seed {v_seed}] chunk 0/{max_chunks} | edge: {edge_err:.10f}, nonedge: {nonedge_max:.10f}")
+            status(f"[{i+1}/{total}: seed {v_seed}] ro 0/{max_chunks} | edge: {edge_err:.10f}, nonedge: {nonedge_max:.10f}")
             opt_state = None
             best_loss = float("inf")
             stalls = 0
@@ -118,7 +120,7 @@ class AutoOptimize:
                 ro_chunks += 1
 
                 edge_err, nonedge_max = O.evaluate()
-                status(f"[{i+1}/{total}: seed {v_seed}] chunk {ro_chunks}/{max_chunks} | edge: {edge_err:.10f}, nonedge: {nonedge_max:.10f}")
+                status(f"[{i+1}/{total}: seed {v_seed}] ro {ro_chunks}/{max_chunks} | edge: {edge_err:.10f}, nonedge: {nonedge_max:.10f}")
                 if edge_err <= edge_tol and nonedge_max < -1.0:
                     qualified = True
                     break
@@ -134,7 +136,7 @@ class AutoOptimize:
                         break
 
             if not qualified:
-                status(f"[{i+1}/{total}: seed {v_seed}] Conditions not met (edge: {edge_err:.10f}, nonedge: {nonedge_max:.10f}), skipping.")
+                status(f"[{i+1}/{total}: seed {v_seed}] ro {ro_chunks}/{max_chunks} | edge: {edge_err:.10f}, nonedge: {nonedge_max:.10f} | skipped")
                 ro_failed += 1
                 continue
 
@@ -155,12 +157,14 @@ class AutoOptimize:
                     best_V = O.V.detach().clone()
                     best_nonedge = nonedge_max
                 status(f"[{i+1}/{total}: seed {v_seed}] polish {step+1}/{polish_steps} | "
-                       f"edge: {edge_err:.10f}, nonedge: {nonedge_max:.10f}{' *' if keep else ''}")
+                       f"edge: {edge_err:.10f}, nonedge: {nonedge_max:.10f}{' | kept' if keep else ''}")
 
             O.V.data.copy_(best_V)
 
             for attempt_idx in range(max_attempts):
-                status(f"[{i+1}/{total}: seed {v_seed}] Verifying (attempt {attempt_idx+1}/{max_attempts})...")
+                edge_now, nonedge_now = O.evaluate()
+                status(f"[{i+1}/{total}: seed {v_seed}] verify {attempt_idx+1}/{max_attempts} | "
+                       f"edge: {edge_now:.10f}, nonedge: {nonedge_now:.10f}")
                 V_np = O.V.detach().cpu().double().numpy()
                 result = verify(V_np, O.adj_mask.cpu().numpy(), self.n, self.d, prec=prec)
 
@@ -183,20 +187,20 @@ class AutoOptimize:
                     return V_np, Q_np, result, stats
 
                 d_txt = f"{result['D']:.6g}" if "D" in result else result.get("message", "n/a")
-                _, nonedge_now = O.evaluate()
-                status(f"[{i+1}/{total}: seed {v_seed}] attempt {attempt_idx+1}/{max_attempts} | "
-                       f"D: {d_txt}, nonedge: {nonedge_now:.10f}")
 
                 # The last attempt is a verification only: refining after it
                 # would never be verified, since the next seed starts over.
                 if attempt_idx < max_attempts - 1:
-                    status(f"[{i+1}/{total}: seed {v_seed}] ADMM refine {attempt_idx+1}/{max_attempts-1}...")
-                    O.admm(admm_iters, dtype=torch.float64)
-                    ops.append(("admm", admm_iters))
-                    admm_count += 1
+                    for b in range(verify_every):
+                        status(f"[{i+1}/{total}: seed {v_seed}] admm {b+1}/{verify_every} "
+                               f"| D: {d_txt}")
+                        O.admm(admm_iters, dtype=torch.float64, device=admm_device)
+                        ops.append(("admm", admm_iters))
+                        admm_count += 1
 
             admm_failed += 1
             admm_failed_seeds.append(v_seed)
+            status(f"[{i+1}/{total}: seed {v_seed}] verify {max_attempts}/{max_attempts} | D: {d_txt} | skipped")
 
         return None, None, None, {"ro_failed": ro_failed, "admm_failed": admm_failed,
                                   "admm_failed_seeds": admm_failed_seeds}

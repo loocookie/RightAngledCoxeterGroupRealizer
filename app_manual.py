@@ -1,30 +1,17 @@
+import os
+
 import streamlit as st
 import torch
 import numpy as np
 import plotly.express as px
-from core import Graph, Optimize, random_start
+from core import Graph, Optimize, graph_from_text, random_start
 from verify import verify
 from export import build_archive, format_schedule, sanitize_name
 
 
-def text_to_graph(text):
-    lines = text.split("\n")
-    graph = dict()
-    for line in lines:
-        new_line = line.replace(" ", "")
-        v, adjs = new_line.split(":")
-        graph[v] = set()
-        for w in adjs.split(","):
-            if len(w) >= 1:
-                graph[v].add(w)
-    return Graph(len(graph), graph)
-
-
 @st.cache_data(max_entries=8)
 def load_and_rename_graph(text):
-    G = text_to_graph(text)
-    G, name = G.rename()
-    vertices = [v for v, i in sorted(name.items(), key=lambda kv: kv[1])]
+    G, vertices = graph_from_text(text)
     return G.n, G.graph, vertices
 
 
@@ -53,9 +40,15 @@ if "dvcs" not in st.session_state:
     st.session_state["dvcs"] = dvcs
 
 dvcs = st.session_state["dvcs"]
+MAX_THREADS = os.cpu_count() or 1
 
 exp = st.expander("Settings", expanded=True)
-dvc_menu = exp.selectbox("Device", dvcs, key="dvc_select")
+col_dev1, col_dev2, col_thr, _ = exp.columns((2, 2, 2, 2))
+ro_dvc_menu = col_dev1.selectbox("RO device", dvcs, key="ro_dvc_select")
+admm_dvc_menu = col_dev2.selectbox("ADMM device", dvcs, key="admm_dvc_select")
+threads = col_thr.number_input("Threads", min_value=1, max_value=MAX_THREADS,
+                               value=min(4, MAX_THREADS), step=1, key="threads")
+torch.set_num_threads(int(threads))
 g_text = exp.text_area("Graph", value="1: 2\n2: 1, 3\n3: 2, 4\n4: 3", key="g_text")
 
 n, graph, vertices = load_and_rename_graph(g_text)
@@ -65,19 +58,19 @@ num_edges = sum(len(neighbors) for neighbors in graph.values()) // 2
 dim_slider = exp.number_input("Dimension", min_value=2, max_value=G.n - 1, key="dim_slider")
 dim = st.session_state.get("dim_slider", 2)
 
-current_settings = (g_text, dim, dvc_menu)
+current_settings = (g_text, dim, ro_dvc_menu)
 settings_changed = st.session_state.get("settings") != current_settings or "O" not in st.session_state
 
 if settings_changed:
     cached_V = st.session_state.get("V")
     if cached_V is not None and cached_V.shape == (G.n, dim + 1):
-        V = cached_V.to(dvc_menu)
+        V = cached_V.to(ro_dvc_menu)
     else:
-        V, seed = get_rnd_V(G, dim, dvc_menu)
+        V, seed = get_rnd_V(G, dim, ro_dvc_menu)
         st.session_state["last_seed"] = seed
         st.session_state["V"] = V.cpu()
 
-    O = Optimize(G, dim, V, dvc_menu)
+    O = Optimize(G, dim, V, ro_dvc_menu)
     st.session_state["O"] = O
     st.session_state["opt_state"] = None
     st.session_state["ops"] = []
@@ -89,20 +82,20 @@ else:
 
 def click_fixed():
     seed = st.session_state["seed_input"]
-    V, seed = get_rnd_V(G, dim, dvc_menu, seed=seed)
+    V, seed = get_rnd_V(G, dim, ro_dvc_menu, seed=seed)
     st.session_state["last_seed"] = seed
     st.session_state["V"] = V.cpu()
-    st.session_state["O"] = Optimize(G, dim, V, dvc_menu)
+    st.session_state["O"] = Optimize(G, dim, V, ro_dvc_menu)
     st.session_state["opt_state"] = None
     st.session_state["ops"] = []
     st.session_state["sk"] += 1
 
 
 def click_rnd():
-    V, seed = get_rnd_V(G, dim, dvc_menu)
+    V, seed = get_rnd_V(G, dim, ro_dvc_menu)
     st.session_state["last_seed"] = seed
     st.session_state["V"] = V.cpu()
-    st.session_state["O"] = Optimize(G, dim, V, dvc_menu)
+    st.session_state["O"] = Optimize(G, dim, V, ro_dvc_menu)
     st.session_state["opt_state"] = None
     st.session_state["ops"] = []
     st.session_state["sk"] += 1
@@ -158,7 +151,7 @@ if rfnbtn:
                 text=f"Refining... block {b+1}/{blocks}, {current}/{total}",
             )
 
-        O.admm(iters, dtype=dtype, on_progress=on_refine_progress)
+        O.admm(iters, dtype=dtype, device=admm_dvc_menu, on_progress=on_refine_progress)
         st.session_state["ops"].append(("admm", iters))
 
     bar.empty()
@@ -218,11 +211,11 @@ if st.session_state.get("show_data") and O.G.n <= 100:
     st.plotly_chart(fig)
 
     if f64:
-        VV = O.V.detach().to(dvc_menu, dtype=torch.float64)
-        LL = O.L_diag.detach().to(dvc_menu, dtype=torch.float64)
+        VV = O.V.detach().to(ro_dvc_menu, dtype=torch.float64)
+        LL = O.L_diag.detach().to(ro_dvc_menu, dtype=torch.float64)
     else:
-        VV = O.V.detach().to(dvc_menu, dtype=torch.float32)
-        LL = O.L_diag.detach().to(dvc_menu, dtype=torch.float32)
+        VV = O.V.detach().to(ro_dvc_menu, dtype=torch.float32)
+        LL = O.L_diag.detach().to(ro_dvc_menu, dtype=torch.float32)
 
     Q_tensor = O.get_gram(VV, LL)
 
@@ -251,7 +244,7 @@ if verify_fresh and verify_result is not None and verify_result["result"] == "Ve
         Q_npy = O.get_gram(O.V.detach().to(torch.float64), O.L_diag.to(torch.float64)).cpu().numpy()
 
     fname, data = cached_archive(
-        key=(safe_name, dim, st.session_state["sk"], int(prec)),
+        key=(safe_name, dim, st.session_state["sk"], int(prec), int(threads)),
         _payload={
             "name": safe_name,
             "graph_text": g_text,
@@ -268,7 +261,9 @@ if verify_fresh and verify_result is not None and verify_result["result"] == "Ve
                 "admm_iters": sum(k for s, k in ops if s == "admm"),
                 "schedule": format_schedule(ops),
             },
-            "device": dvc_menu,
+            "ro_device": ro_dvc_menu,
+            "admm_device": admm_dvc_menu,
+            "threads": int(threads),
         },
     )
 

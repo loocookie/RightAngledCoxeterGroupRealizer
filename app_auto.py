@@ -1,30 +1,17 @@
+import os
+
 import streamlit as st
 import torch
 import numpy as np
 import plotly.express as px
-from core import Graph
+from core import Graph, graph_from_text
 from auto_optimize import AutoOptimize, format_elapsed
 from export import build_archive, sanitize_name
 
 
-def text_to_graph(text):
-    lines = text.split("\n")
-    graph = dict()
-    for line in lines:
-        new_line = line.replace(" ", "")
-        v, adjs = new_line.split(":")
-        graph[v] = set()
-        for w in adjs.split(","):
-            if len(w) >= 1:
-                graph[v].add(w)
-    return Graph(len(graph), graph)
-
-
 @st.cache_data(max_entries=8)
 def load_and_rename_graph(text):
-    G = text_to_graph(text)
-    G, name = G.rename()
-    vertices = [v for v, i in sorted(name.items(), key=lambda kv: kv[1])]
+    G, vertices = graph_from_text(text)
     return G.n, G.graph, vertices
 
 
@@ -42,9 +29,15 @@ if "dvcs" not in st.session_state:
     st.session_state["dvcs"] = dvcs
 
 dvcs = st.session_state["dvcs"]
+MAX_THREADS = os.cpu_count() or 1
 
 exp = st.expander("Settings", expanded=True)
-dvc_menu = exp.selectbox("Device", dvcs, key="dvc_select")
+col_dev1, col_dev2, col_thr, _ = exp.columns((2, 2, 2, 2))
+ro_dvc_menu = col_dev1.selectbox("RO device", dvcs, key="ro_dvc_select")
+admm_dvc_menu = col_dev2.selectbox("ADMM device", dvcs, key="admm_dvc_select")
+threads = col_thr.number_input("Threads", min_value=1, max_value=MAX_THREADS,
+                               value=min(4, MAX_THREADS), step=1, key="threads")
+torch.set_num_threads(int(threads))
 g_text = exp.text_area("Graph", value="1: 2\n2: 1, 3\n3: 2, 4\n4: 3", key="g_text")
 
 n, graph, vertices = load_and_rename_graph(g_text)
@@ -53,7 +46,7 @@ num_edges = sum(len(neighbors) for neighbors in graph.values()) // 2
 
 dim = exp.number_input("Dimension", min_value=2, max_value=G.n - 1, key="dim_slider")
 
-current_settings = (g_text, dim, dvc_menu)
+current_settings = (g_text, dim, ro_dvc_menu, admm_dvc_menu, int(threads))
 if st.session_state.get("auto_settings") != current_settings:
     st.session_state.pop("auto_result", None)
     st.session_state["auto_settings"] = current_settings
@@ -63,20 +56,27 @@ num_seeds = col_k.number_input("Num seeds", min_value=1, value=10, step=1, key="
 seed_val = col_seed.number_input("Seed", min_value=0, value=0, step=1, key="seed_input")
 
 adv = st.expander("Advanced")
-col_r1c1, col_r1c2, col_r1c3, col_r1c4 = adv.columns((2, 1, 1, 2))
-chunk = col_r1c1.number_input("Chunk size", min_value=100, value=1000, step=100, key="chunk")
-tol = col_r1c2.number_input("Loss tol", min_value=0.0, value=5e-4, format="%.2e", key="tol")
-max_stalls = col_r1c3.number_input("Max stalls", min_value=1, value=3, step=1, key="max_stalls")
-admm_iters = col_r1c4.number_input("ADMM iters", min_value=1, value=1000, step=100, key="admm_iters")
 
-col_r2c1, col_r2c2, col_r2c3 = adv.columns((2, 2, 2))
-max_chunks = col_r2c1.number_input("Max chunks", min_value=1, value=20, step=1, key="max_chunks")
-edge_tol = col_r2c2.number_input("Edge tol", min_value=0.0, value=2e-3, format="%.2e", key="edge_tol")
-max_attempts = col_r2c3.number_input("Max attempts", min_value=1, value=10, step=1, key="max_attempts")
+adv.subheader("RO", divider="gray")
+ro1, ro2, ro3 = adv.columns((2, 2, 2))
+chunk = ro1.number_input("Chunk size", min_value=100, value=1000, step=100, key="chunk")
+max_chunks = ro2.number_input("Max chunks", min_value=1, value=20, step=1, key="max_chunks")
+edge_tol = ro3.number_input("Edge tol", min_value=0.0, value=1e-3, format="%.2e", key="edge_tol")
 
-col_r3c1, col_r3c2, _ = adv.columns((2, 2, 2))
-prelude = col_r3c1.number_input("Prelude", min_value=0, value=0, step=100, key="prelude")
-prec = col_r3c2.number_input("Precision (bits)", min_value=64, value=256, step=64, key="prec")
+ro4, ro5, _ = adv.columns((2, 2, 2))
+tol = ro4.number_input("Loss tol", min_value=0.0, value=5e-4, format="%.2e", key="tol")
+max_stalls = ro5.number_input("Max stalls", min_value=1, value=3, step=1, key="max_stalls")
+
+adv.subheader("ADMM", divider="gray")
+ad1, ad2, ad3 = adv.columns((2, 2, 2))
+prelude = ad1.number_input("Prelude blocks", min_value=0, value=0, step=1, key="prelude")
+admm_iters = ad2.number_input("ADMM iters", min_value=1, value=250, step=50, key="admm_iters")
+verify_every = ad3.number_input("Verify every", min_value=1, value=4, step=1, key="verify_every")
+
+adv.subheader("Verification", divider="gray")
+vf1, vf2, _ = adv.columns((2, 2, 2))
+max_attempts = vf1.number_input("Max attempts", min_value=1, value=10, step=1, key="max_attempts")
+prec = vf2.number_input("Precision (bits)", min_value=64, value=256, step=64, key="prec")
 
 if st.button("Run"):
     AO = AutoOptimize(G, int(dim))
@@ -88,7 +88,8 @@ if st.button("Run"):
     outcome = AO.check(
         num_seeds=int(num_seeds),
         seed=int(seed_val),
-        device=dvc_menu,
+        ro_device=ro_dvc_menu,
+        admm_device=admm_dvc_menu,
         chunk=int(chunk),
         max_chunks=int(max_chunks),
         tol=float(tol),
@@ -96,6 +97,7 @@ if st.button("Run"):
         edge_tol=float(edge_tol),
         prelude=int(prelude),
         admm_iters=int(admm_iters),
+        verify_every=int(verify_every),
         max_attempts=int(max_attempts),
         prec=int(prec),
         on_status=on_status,
@@ -163,7 +165,8 @@ if "auto_result" in st.session_state:
         safe_name = sanitize_name(export_name)
 
         fname, data = cached_archive(
-            key=(safe_name, int(dim), s["seed"], s["ro_iters"], s["admm_iters"]),
+            key=(safe_name, int(dim), s["seed"], s["ro_iters"], s["admm_iters"],
+                 ro_dvc_menu, admm_dvc_menu, int(threads)),
             _payload={
                 "name": safe_name,
                 "graph_text": g_text,
@@ -174,7 +177,9 @@ if "auto_result" in st.session_state:
                 "Q_np": Q_np,
                 "verification": res["verify"],
                 "search": {"mode": "auto", **s},
-                "device": dvc_menu,
+                "ro_device": ro_dvc_menu,
+                "admm_device": admm_dvc_menu,
+                "threads": int(threads),
             },
         )
 

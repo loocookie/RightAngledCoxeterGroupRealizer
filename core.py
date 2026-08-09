@@ -73,6 +73,28 @@ class Graph:
         return Graph(self.n, {name[key]: set([name[value] for value in self.graph[key]]) for key in self.graph}), name
 
 
+def graph_from_text(text):
+    """
+    Parse an adjacency-list text into a Graph on 0, ..., n - 1, together with
+    the original vertex labels in row order.
+
+    Shared by every entry point, so the row order of V -- and with it the
+    vertices list in the certificate -- cannot depend on which one was used.
+    """
+
+    graph = dict()
+    for line in text.splitlines():
+        line = line.replace(" ", "")
+        if not line:
+            continue
+        v, adjs = line.split(":")
+        graph[v] = {w for w in adjs.split(",") if w}
+
+    G, name = Graph(len(graph), graph).rename()
+    vertices = [v for v, i in sorted(name.items(), key=lambda kv: kv[1])]
+    return G, vertices
+
+
 def random_start(n, d, seed=None):
     """
     Draw a random point of M^n from `seed`, as a float32 tensor of shape
@@ -204,15 +226,17 @@ class Optimize:
         opt_state = optimizer.state_dict()
         return move_opt_state_to_device(opt_state, "cpu")
 
-    def admm(self, num_epochs, dtype=torch.float64, on_progress=None):
+    def admm(self, num_epochs, dtype=torch.float64, device=None, on_progress=None):
         """ADMM refinement stage, run on the Gram matrix Q."""
 
         if num_epochs <= 0:
             return None
 
+        dev = self.device if device is None else device
+
         with torch.no_grad():
-            V1 = self.V.detach().to(self.device, dtype)
-            L_diag1 = self.L_diag.to(self.device, dtype)
+            V1 = self.V.detach().to(dev, dtype)
+            L_diag1 = self.L_diag.to(dev, dtype)
 
             Q0 = self.get_gram(V1, L_diag1)
             Q0 = 0.5 * (Q0 + Q0.T)
@@ -223,13 +247,13 @@ class Optimize:
             if d >= N:
                 raise ValueError("Dimension d must satisfy d <= N - 1.")
 
-            diag_mask = torch.eye(N, dtype=torch.bool, device=self.device)
+            diag_mask = torch.eye(N, dtype=torch.bool, device=dev)
 
-            edge_mask = self.adj_mask.to(self.device)
+            edge_mask = self.adj_mask.to(dev)
             edge_mask = edge_mask | edge_mask.T
             edge_mask = edge_mask & ~diag_mask
 
-            nonedge_mask = self.not_adj_mask.to(self.device)
+            nonedge_mask = self.not_adj_mask.to(dev)
             nonedge_mask = nonedge_mask | nonedge_mask.T
             nonedge_mask = nonedge_mask & ~diag_mask & ~edge_mask
 
@@ -319,7 +343,7 @@ class Optimize:
             eigvals = torch.linalg.eigvalsh(Q_check)
             min_eig = eigvals[0].item()
 
-        self.V = geoopt.ManifoldParameter(new_V, manifold=manifold)
+        self.V = geoopt.ManifoldParameter(new_V.to(self.device), manifold=manifold)
 
         if hasattr(self, "epoch_count"):
             self.epoch_count += 1
