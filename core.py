@@ -110,7 +110,10 @@ def random_start(n, d, seed=None):
         seed = int(torch.randint(0, 2**32 - 1, (1,)).item())
     g.manual_seed(int(seed))
 
-    V = torch.randn(n, d + 1, generator=g) * 2
+    # projx rescales the spatial part to norm sqrt(1 + t^2), so only its
+    # direction survives and the scale of the time coordinate is the whole
+    # of the starting distribution.
+    V = torch.randn(n, d + 1, generator=g)
     V[:, -1] = torch.randn(n, generator=g) * 0.1
 
     return manifold.projx(V), int(seed)
